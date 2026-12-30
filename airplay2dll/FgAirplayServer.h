@@ -26,6 +26,7 @@ public:
 	// Ends the active sender's session.
 	void disconnect();
 	void revokePinApproval();
+	void setOnDemandPin(bool enabled);
 	// Sends a DACP remote control command (such as "playpause") to the
 	// sender. Blocks on the network for up to a few seconds.
 	bool sendRemoteCommand(const char* command);
@@ -40,6 +41,8 @@ protected:
 	static void audio_remote_control_id(void* cls, const char* dacpId, const char* activeRemote,
 		const char* remoteName, const char* remoteDeviceId);
 	static void audio_set_coverart(void* cls, void* session, const void* buffer, int buflen, const char* remoteName, const char* remoteDeviceId);
+	static void audio_set_progress(void* cls, void* session, unsigned int start, unsigned int curr, unsigned int end,
+		const char* remoteName, const char* remoteDeviceId);
 	static void audio_process(void* cls, pcm_data_struct* data, const char* remoteName, const char* remoteDeviceId);
 	static void audio_flush(void* cls, void* session, const char* remoteName, const char* remoteDeviceId);
 	static void video_process(void* cls, h264_decode_struct* data, const char* remoteName, const char* remoteDeviceId);

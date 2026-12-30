@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Security;
@@ -21,7 +22,7 @@ internal sealed class Settings
     public const string FallbackReceiverName = "AirPlay Receiver";
 
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string RunValue = "AirPlayServer";
+    private const string RunValue = AppBranding.RunValueName;
 
     // OverlayState values written by earlier versions.
     private const int OverlayExpanded = 0;
@@ -31,7 +32,8 @@ internal sealed class Settings
     private const string FileName = "airplay_settings.ini";
 
     public static readonly string FilePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AirPlayServer", FileName);
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        AppBranding.SettingsFolderName, FileName);
 
     private IniFile ini = null!;
 
@@ -40,7 +42,15 @@ internal sealed class Settings
     public bool AutoFullscreenOnConnect;
     public bool MinimizeOnClose;
     public bool HideToTrayOnDisconnect;
-    public bool ShowControls = true;
+    // デフォルトは折りたたみ（映像表示領域を最大化）。ユーザーの開閉状態を次回起動に記憶。
+    public bool ShowControls = false;
+    // 左ナビゲーションバーの展開状態（起動時・待機画面）。
+    public bool NavExpanded = true;
+    public bool OnboardingCompleted;
+    public List<string> IgnoredVpnAdapters = [];
+    public bool ConfirmDisconnect = true;
+    public bool AlwaysOnTop;
+    public string AppTheme = "system"; // "system" | "dark" | "light"
     public bool MatchReceiverMonitor = true;
     public int CustomWidth = 1920;
     public int CustomHeight = 1080;
@@ -49,15 +59,21 @@ internal sealed class Settings
     public bool ScreenCastCropToVideo = true;
     public bool VideoStreaming;
     public bool RequirePin;
+    public bool OnDemandPin = true;
     public bool HidePin = true;
     // The volume the user last chose; see MainWindow for the one in effect.
     public int LocalVolume = 100;
+    // 映像一時停止（フリーズ）時に音声を自動ミュートするか（既定 ON）。
+    public bool FreezeMuteAudio = true;
+    // グローバル映像調整・反転設定（端末別上書きがある場合はそちらを優先）。
+    public bool VideoFlipH;
+    public bool VideoFlipV;
+    public double VideoBrightness;
+    public double VideoContrast = 1.0;
+    public double VideoSaturation = 1.0;
     public bool CheckForUpdates = true;
-    public bool AutoUpdate;
     public DateTimeOffset? LastUpdateCheck;
     public string IgnoredVersion = "";
-    public string FailedVersion = "";
-    public string UpdatedVersion = "";
 
     public static int ClampReceiverDimension(int value, int minimum, int maximum)
     {
@@ -66,16 +82,26 @@ internal sealed class Settings
 
     public static Settings Load()
     {
-        string legacyPath = Path.Combine(AppContext.BaseDirectory, FileName);
-        if (!File.Exists(FilePath) && File.Exists(legacyPath))
+        if (!File.Exists(FilePath))
         {
-            try
+            // 旧アプリ名フォルダ（%APPDATA%\AirPlayServer）から非破壊コピーで引き継ぐ。
+            string legacyAppDataPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                AppBranding.LegacySettingsFolderName, FileName);
+            string legacyExePath = Path.Combine(AppContext.BaseDirectory, FileName);
+            string? source = File.Exists(legacyAppDataPath) ? legacyAppDataPath
+                : File.Exists(legacyExePath) ? legacyExePath
+                : null;
+            if (source != null)
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-                File.Copy(legacyPath, FilePath);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
+                try
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+                    File.Copy(source, FilePath, overwrite: false);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                }
             }
         }
 
@@ -105,36 +131,59 @@ internal sealed class Settings
         settings.ScreenCastHideInterface = settings.ReadInt("ScreenCast", "HideInterface", 1) != 0;
         settings.ScreenCastCropToVideo = settings.ReadInt("ScreenCast", "CropToVideo", 1) != 0;
         settings.RequirePin = settings.ReadInt("Security", "RequirePin", 0) != 0;
+        settings.OnDemandPin = settings.ReadInt("Security", "OnDemandPin", 1) != 0;
         settings.HidePin = settings.ReadInt("Security", "HidePin", 1) != 0;
+        settings.ConfirmDisconnect = settings.ReadInt("General", "ConfirmDisconnect", 1) != 0;
+        settings.AlwaysOnTop = settings.ReadInt("General", "AlwaysOnTop", 0) != 0;
+        string theme = settings.ReadString("General", "AppTheme", "system").ToLowerInvariant();
+        settings.AppTheme = theme is "dark" or "light" ? theme : "system";
         settings.LocalVolume = Math.Clamp(settings.ReadInt("Audio", "LocalVolume", 100), 0, 100);
+        settings.FreezeMuteAudio = settings.ReadInt("Audio", "FreezeMuteAudio", 1) != 0;
+        settings.VideoFlipH = settings.ReadInt("Video", "FlipH", 0) != 0;
+        settings.VideoFlipV = settings.ReadInt("Video", "FlipV", 0) != 0;
+        settings.VideoBrightness = Math.Clamp(settings.ReadDouble("Video", "Brightness", 0.0), -1.0, 1.0);
+        settings.VideoContrast = Math.Clamp(settings.ReadDouble("Video", "Contrast", 1.0), 0.2, 2.0);
+        settings.VideoSaturation = Math.Clamp(settings.ReadDouble("Video", "Saturation", 1.0), 0.0, 2.0);
         settings.CheckForUpdates = settings.ReadInt("Updates", "CheckForUpdates", 1) != 0;
-        settings.AutoUpdate = settings.ReadInt("Updates", "AutoUpdate", 0) == 1;
         if (DateTimeOffset.TryParseExact(settings.ReadString("Updates", "LastCheckUtc", ""), "O",
             CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTimeOffset lastCheck))
         {
             settings.LastUpdateCheck = lastCheck;
         }
         settings.IgnoredVersion = settings.ReadString("Updates", "IgnoredVersion", "");
-        settings.FailedVersion = settings.ReadString("Updates", "FailedVersion", "");
-        settings.UpdatedVersion = settings.ReadString("Updates", "UpdatedVersion", "");
+        settings.OnboardingCompleted = settings.ReadInt("General", "OnboardingCompleted", 0) != 0;
+        settings.NavExpanded = settings.ReadInt("General", "NavExpanded", 1) != 0;
+        string ignoredRaw = settings.ReadString("General", "IgnoredVpnAdapters", "");
+        if (ignoredRaw.Length > 0)
+        {
+            HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
+            foreach (string entry in ignoredRaw.Split('|', StringSplitOptions.RemoveEmptyEntries))
+            {
+                string trimmed = entry.Trim();
+                if (trimmed.Length > 0 && seen.Add(trimmed))
+                {
+                    settings.IgnoredVpnAdapters.Add(trimmed);
+                }
+            }
+        }
 
-        // Earlier versions had a third, collapsed "launcher" state. The controls
-        // panel is either shown or hidden; only an explicit hide keeps it hidden.
-        // A ShowOverlay value that disagrees with OverlayState was written by an
-        // older build after the newer one and wins.
+        // 未設定時はデフォルトで折りたたみ（ShowControls = false）。
+        // ユーザーが一度開閉すると OverlayState / ShowOverlay が保存され次回以降も維持されます。
         string legacyOverlay = settings.ReadString("General", "ShowOverlay", "");
         int overlayState = settings.ReadInt("General", "OverlayState", -1);
         if (overlayState < OverlayExpanded || overlayState > OverlayHidden)
         {
-            overlayState = legacyOverlay.Length == 0 ? OverlayLauncher
-                : ParseLegacyFlag(legacyOverlay) ? OverlayExpanded : OverlayHidden;
+            settings.ShowControls = legacyOverlay.Length > 0 && ParseLegacyFlag(legacyOverlay);
         }
         else if (legacyOverlay.Length > 0 &&
             ParseLegacyFlag(legacyOverlay) != (overlayState == OverlayExpanded))
         {
-            overlayState = ParseLegacyFlag(legacyOverlay) ? OverlayExpanded : OverlayHidden;
+            settings.ShowControls = ParseLegacyFlag(legacyOverlay);
         }
-        settings.ShowControls = overlayState != OverlayHidden;
+        else
+        {
+            settings.ShowControls = overlayState == OverlayExpanded;
+        }
 
         if (settings.ini.LoadFailed)
         {
@@ -144,6 +193,32 @@ internal sealed class Settings
             settings.ini.MarkUnchanged();
         }
         return settings;
+    }
+
+    public bool IgnoreVpnAdapters(IEnumerable<string> names)
+    {
+        bool changed = false;
+        HashSet<string> existing = new(IgnoredVpnAdapters, StringComparer.OrdinalIgnoreCase);
+        foreach (string raw in names)
+        {
+            string trimmed = raw.Trim();
+            if (trimmed.Length > 0 && existing.Add(trimmed))
+            {
+                IgnoredVpnAdapters.Add(trimmed);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    public bool ClearIgnoredVpnAdapters()
+    {
+        if (IgnoredVpnAdapters.Count == 0)
+        {
+            return false;
+        }
+        IgnoredVpnAdapters.Clear();
+        return true;
     }
 
     // Returns false with the reason if the file could not be written.
@@ -190,6 +265,7 @@ internal sealed class Settings
             ScreenCastCrop = ScreenCastCropToVideo ? 1 : 0,
             LocalVolume = localVolume,
             VideoStreaming = VideoStreaming ? 1 : 0,
+            OnDemandPin = OnDemandPin ? 1 : 0,
         };
         // A name the receiver accepts is never longer than this.
         byte[] name = Encoding.UTF8.GetBytes(ReceiverName(hostName));
@@ -245,6 +321,7 @@ internal sealed class Settings
     {
         Write("General", "DeviceName", DeviceName.Length > 0 ? DeviceName : null);
         Write("Security", "RequirePin", Flag(RequirePin));
+        Write("Security", "OnDemandPin", Flag(OnDemandPin));
         Write("Security", "HidePin", Flag(HidePin));
         Write("Security", "PinProtected", null);
         Write("General", "QualityPreset", Number(QualityPreset));
@@ -260,16 +337,25 @@ internal sealed class Settings
         Write("ScreenCast", "CropToVideo", Flag(ScreenCastCropToVideo));
         Write("General", "OverlayState", Number(ShowControls ? OverlayExpanded : OverlayHidden));
         Write("General", "ShowOverlay", Flag(ShowControls));
+        Write("General", "NavExpanded", Flag(NavExpanded));
+        Write("General", "OnboardingCompleted", Flag(OnboardingCompleted));
+        Write("General", "IgnoredVpnAdapters", IgnoredVpnAdapters.Count > 0 ? string.Join("|", IgnoredVpnAdapters) : null);
+        Write("General", "ConfirmDisconnect", Flag(ConfirmDisconnect));
+        Write("General", "AlwaysOnTop", Flag(AlwaysOnTop));
+        Write("General", "AppTheme", AppTheme);
         Write("Audio", "LocalVolume", Number(LocalVolume));
+        Write("Audio", "FreezeMuteAudio", Flag(FreezeMuteAudio));
+        Write("Video", "FlipH", Flag(VideoFlipH));
+        Write("Video", "FlipV", Flag(VideoFlipV));
+        Write("Video", "Brightness", VideoBrightness.ToString("0.###", CultureInfo.InvariantCulture));
+        Write("Video", "Contrast", VideoContrast.ToString("0.###", CultureInfo.InvariantCulture));
+        Write("Video", "Saturation", VideoSaturation.ToString("0.###", CultureInfo.InvariantCulture));
         Write("Updates", "CheckForUpdates", Flag(CheckForUpdates));
-        Write("Updates", "AutoUpdate", Flag(AutoUpdate));
         Write("Updates", "IgnoredVersion", IgnoredVersion.Length > 0 ? IgnoredVersion : null);
         // A scheduled check must not overwrite an unreadable settings file with defaults.
         if (!ini.LoadFailed)
         {
             Write("Updates", "LastCheckUtc", LastUpdateCheck?.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
-            Write("Updates", "FailedVersion", FailedVersion.Length > 0 ? FailedVersion : null);
-            Write("Updates", "UpdatedVersion", UpdatedVersion.Length > 0 ? UpdatedVersion : null);
         }
     }
 
@@ -296,6 +382,14 @@ internal sealed class Settings
     private int ReadInt(string section, string key, int fallback)
     {
         return TryParseNumber(ini.Get(section, key), out int value) ? value : fallback;
+    }
+
+    private double ReadDouble(string section, string key, double fallback)
+    {
+        return double.TryParse(ini.Get(section, key), NumberStyles.Float, CultureInfo.InvariantCulture, out double value) &&
+            double.IsFinite(value)
+            ? value
+            : fallback;
     }
 
     private void Write(string section, string key, string? value)

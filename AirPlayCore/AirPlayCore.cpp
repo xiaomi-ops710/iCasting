@@ -152,7 +152,7 @@ AP_API int __cdecl ap_start(HWND topLevel, const ApCallbacks* callbacks, const A
 	if (g_player != NULL || callbacks == NULL || config == NULL) {
 		return 0;
 	}
-	DebugLogger::Write("startup", "AirPlayServer starting; pid=%lu", GetCurrentProcessId());
+	DebugLogger::Write("startup", "iCasting starting; pid=%lu", GetCurrentProcessId());
 
 	g_player = new CSDLPlayer();
 	if (!g_player->start(topLevel, *callbacks, *config)) {
@@ -185,6 +185,13 @@ AP_API int __cdecl ap_rotate(void)
 	return g_player != NULL ? g_player->rotate() : 0;
 }
 
+AP_API void __cdecl ap_set_rotation(int degrees)
+{
+	if (g_player != NULL) {
+		g_player->setRotation(degrees);
+	}
+}
+
 AP_API void __cdecl ap_reset_view(void)
 {
 	if (g_player != NULL) {
@@ -196,6 +203,34 @@ AP_API void __cdecl ap_restart_receiver(void)
 {
 	if (g_player != NULL) {
 		g_player->requestRestart();
+	}
+}
+
+AP_API void __cdecl ap_set_paused(int paused)
+{
+	if (g_player != NULL) {
+		g_player->setPaused(paused != 0);
+	}
+}
+
+AP_API void __cdecl ap_set_video_frozen(int frozen, int muteAudio)
+{
+	if (g_player != NULL) {
+		g_player->setVideoFrozen(frozen != 0, muteAudio != 0);
+	}
+}
+
+AP_API void __cdecl ap_set_video_adjustments(int flipH, int flipV, float brightness, float contrast, float saturation)
+{
+	if (g_player != NULL) {
+		g_player->setVideoAdjustments(flipH != 0, flipV != 0, brightness, contrast, saturation);
+	}
+}
+
+AP_API void __cdecl ap_set_blocked_devices(const char* blockedEntriesUtf8)
+{
+	if (g_player != NULL) {
+		g_player->setBlockedDevices(blockedEntriesUtf8);
 	}
 }
 
@@ -219,6 +254,16 @@ AP_API void __cdecl ap_set_capture_privacy(int enabled)
 	if (g_player != NULL) {
 		g_player->setCapturePrivacy(enabled != 0);
 	}
+}
+
+AP_API int __cdecl ap_copy_frame_bgra(unsigned char* outBgra, int capacity, int* outWidth, int* outHeight)
+{
+	if (g_player == NULL) {
+		if (outWidth != NULL) *outWidth = 0;
+		if (outHeight != NULL) *outHeight = 0;
+		return 0;
+	}
+	return g_player->copyCurrentFrameBgra(outBgra, capacity, outWidth, outHeight);
 }
 
 AP_API void __cdecl ap_get_stats(ApStats* stats)

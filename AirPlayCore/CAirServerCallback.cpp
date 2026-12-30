@@ -39,7 +39,7 @@ void CAirServerCallback::connected(const char* remoteName, const char* remoteDev
 	ReleaseSRWLockExclusive(&m_sessionLock);
 
 	if (m_pPlayer) {
-		m_pPlayer->setConnected(true, remoteName != NULL ? remoteName : "");
+		m_pPlayer->setConnected(true, remoteName != NULL ? remoteName : "", remoteDeviceId != NULL ? remoteDeviceId : "");
 	}
 }
 
@@ -147,6 +147,24 @@ void CAirServerCallback::audioFlushed(const char* remoteName, const char* remote
 	}
 }
 
+void CAirServerCallback::audioProgressChanged(unsigned int start, unsigned int curr, unsigned int end,
+	const char* remoteName, const char* remoteDeviceId)
+{
+	UNREFERENCED_PARAMETER(remoteName);
+	if (m_pPlayer && isSessionDevice(remoteDeviceId))
+	{
+		m_pPlayer->audioProgressChanged(start, curr, end);
+	}
+}
+
+void CAirServerCallback::sessionAddressChanged(const char* remoteAddress)
+{
+	if (m_pPlayer)
+	{
+		m_pPlayer->setPendingRemoteIp(remoteAddress);
+	}
+}
+
 bool CAirServerCallback::videoPlay(const char* url, double startSeconds)
 {
 	// The URL can carry access tokens, so it is not logged.
@@ -213,15 +231,26 @@ bool CAirServerCallback::approvePairingRequest(
 	const char* remoteSourceVersion,
 	const char* pairingFingerprint)
 {
-	UNREFERENCED_PARAMETER(remoteDeviceId);
-	UNREFERENCED_PARAMETER(remoteModel);
 	UNREFERENCED_PARAMETER(remoteOsName);
 	UNREFERENCED_PARAMETER(remoteOsVersion);
 	UNREFERENCED_PARAMETER(remoteOsBuildVersion);
 	UNREFERENCED_PARAMETER(remoteSourceVersion);
-	UNREFERENCED_PARAMETER(pairingFingerprint);
 
-	DebugLogger::Write("connection", "pairing request from %s", remoteName != NULL ? remoteName : "Unknown device");
+	if (m_pPlayer != NULL && m_pPlayer->isDeviceBlocked(remoteDeviceId, pairingFingerprint, remoteName)) {
+		DebugLogger::Write("connection", "blocked pairing request from %s (%s)",
+			remoteName != NULL ? remoteName : "Unknown device",
+			remoteDeviceId != NULL ? remoteDeviceId : "unknown-id");
+		return false;
+	}
+
+	if (m_pPlayer != NULL) {
+		m_pPlayer->recordPendingDeviceIdentity(remoteName, remoteDeviceId, remoteModel, pairingFingerprint);
+	}
+
+	DebugLogger::Write("connection", "pairing request from %s (%s, %s)",
+		remoteName != NULL ? remoteName : "Unknown device",
+		remoteDeviceId != NULL ? remoteDeviceId : "",
+		remoteModel != NULL ? remoteModel : "");
 	return true;
 }
 

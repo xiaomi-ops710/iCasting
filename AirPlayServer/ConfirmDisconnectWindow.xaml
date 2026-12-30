@@ -1,0 +1,33 @@
+<Window x:Class="AirPlayServer.ConfirmDisconnectWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="接続の切断" Icon="pack://application:,,,/iCasting.ico" Width="440" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        FontFamily="{StaticResource AppFont}">
+    <StackPanel Margin="24">
+        <StackPanel Orientation="Horizontal">
+            <Border Width="38" Height="38" CornerRadius="19" Margin="0,0,14,0"
+                    Background="{DynamicResource SubtleFillColorSecondaryBrush}" VerticalAlignment="Top">
+                <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE711;" FontSize="15"
+                           Foreground="#D13438" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <StackPanel VerticalAlignment="Center">
+                <TextBlock x:Name="TitleText" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                <TextBlock x:Name="DetailText" Style="{StaticResource Description}" Margin="0,6,0,0"
+                           Text="ミラーリングを終了し、待機画面に戻ります。"/>
+            </StackPanel>
+        </StackPanel>
+
+        <CheckBox x:Name="DontAskAgainCheck" Content="次回から確認しない" Margin="52,14,0,0"
+                  FontSize="12.5"/>
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,22,0,0">
+            <Button x:Name="HideToTrayButton" Content="トレイに隠す" Visibility="Collapsed"
+                    Click="HideToTray_Click" Padding="14,7" Margin="0,0,8,0"
+                    ToolTip="接続を維持したまま通知領域へ格納します"/>
+            <Button Content="キャンセル" IsCancel="True" MinWidth="88" Padding="14,7" Margin="0,0,8,0"/>
+            <Button Content="切断する" Style="{StaticResource DangerButton}" MinWidth="96"
+                    Click="Disconnect_Click" Padding="14,7"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

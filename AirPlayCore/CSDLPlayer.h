@@ -3,12 +3,14 @@
 #include "Airplay2Head.h"
 #include <queue>
 #include <string>
+#include <vector>
 #include "SDL.h"
 #undef main
 #include "AirPlayCore.h"
 #include "CAirServer.h"
 #include "CCleanFeedOutput.h"
 #include "CVideoStream.h"
+#include "YuvConvert.h"
 
 typedef struct SAudioFrame {
 	unsigned int dataTotal;
@@ -69,8 +71,13 @@ public:
 	// UI thread commands
 	void setConfig(const ApConfig& config);
 	int rotate();
+	void setRotation(int degrees);
 	void resetView();
 	void setCapturePrivacy(bool enabled);
+	void setVideoFrozen(bool frozen, bool muteAudio);
+	void setVideoAdjustments(bool flipH, bool flipV, float brightness, float contrast, float saturation);
+	void setBlockedDevices(const char* blockedEntriesUtf8);
+	int copyCurrentFrameBgra(uint8_t* outBgra, int capacity, int* outWidth, int* outHeight);
 	void getStats(ApStats* stats);
 	// False if the request was no longer waiting for an answer.
 	bool answerPinApproval(LONG generation, bool allow);
@@ -78,6 +85,8 @@ public:
 	bool updateIfIdle(DWORD idleMs, bool beginShutdown);
 	// Re-registers the receiver with Bonjour once no device is connected.
 	void requestRestart();
+	// Pauses or resumes accepting new AirPlay connections (never drops active sessions).
+	void setPaused(bool paused);
 	// Ends the connected sender's session.
 	void requestDisconnect();
 	void requestRemoteCommand(const char* command);
@@ -85,7 +94,12 @@ public:
 	static void getMonitorSize(HWND window, unsigned int& width, unsigned int& height);
 
 	// Receiver callbacks (network threads)
-	void setConnected(bool connected, const char* deviceName = NULL);
+	void setConnected(bool connected, const char* deviceName = NULL, const char* deviceId = NULL);
+	void setPendingRemoteIp(const char* remoteIp);
+	void recordPendingDeviceIdentity(const char* deviceName, const char* deviceId,
+		const char* model, const char* pairingFingerprint);
+	bool isDeviceBlocked(const char* deviceId, const char* pairingFingerprint, const char* deviceName);
+	bool isRemoteAddressBlocked(const char* remoteAddress);
 	// The sender stopped or resumed video while its session stays open.
 	void setSenderPaused(bool paused);
 	// Waits for the UI's allow/deny choice. An allowed PIN stays visible until
@@ -102,6 +116,7 @@ public:
 	// Passed straight to the UI, which keeps the current track.
 	void trackInfoChanged(const char* title, const char* artist, const char* album);
 	void coverArtChanged(const unsigned char* data, int size);
+	void audioProgressChanged(unsigned int start, unsigned int curr, unsigned int end);
 
 private:
 	struct SServerRequest
@@ -111,6 +126,7 @@ private:
 		unsigned int displayWidth;
 		unsigned int displayHeight;
 		bool videoStreaming;
+		bool onDemandPin;
 	};
 
 	static DWORD WINAPI renderThreadProc(LPVOID parameter);
@@ -149,7 +165,7 @@ private:
 	void closePerfLog();
 	void requestRedraw();
 	void closeRemovedAudioDevice(SDL_AudioDeviceID device);
-	void requestServerStart(bool pinEnabled, unsigned int displayWidth, unsigned int displayHeight, bool videoStreaming);
+	void requestServerStart(bool pinEnabled, unsigned int displayWidth, unsigned int displayHeight, bool videoStreaming, bool onDemandPin);
 	void stopServerThread();
 	void setServerName(const char* serverName);
 	void getAdvertisedDisplaySize(const ApConfig& config, unsigned int& width, unsigned int& height);
@@ -182,6 +198,7 @@ private:
 
 	// Staged frame; m_mutexVideo held
 	bool allocateStagingBuffer(int width, int height);
+	bool ensureAdjustedBuffer(int width, int height);
 	void freeStagingBuffer();
 
 	// Audio; m_mutexAudioDevice held
@@ -261,7 +278,29 @@ private:
 	LONG m_netSessionSerial = 0;        // Counts connected()
 	bool m_netVideoPaused = false;
 	char m_netDeviceName[256] = {};
+	char m_netDeviceId[128] = {};
+	char m_netDeviceModel[128] = {};
+	char m_netPairingFingerprint[65] = {};
+	char m_netRemoteIp[64] = {};
+	char m_pendingDeviceId[128] = {};
+	char m_pendingDeviceModel[128] = {};
+	char m_pendingFingerprint[65] = {};
+	char m_pendingRemoteIp[64] = {};
 	volatile LONG m_badFrameLogged = 0; // An unusable frame is logged once per session
+
+	// Blocked device list (leaf lock; never calls callbacks while held)
+	SRWLOCK m_blockLock = SRWLOCK_INIT;
+	std::vector<std::string> m_blockedEntries;
+
+	// Video freeze & adjustments (freeze flags atomic; LUT/flip guarded by m_mutexVideo)
+	volatile LONG m_videoFrozen = 0;
+	volatile LONG m_freezeMuteAudio = 1;
+	bool m_flipH = false;
+	bool m_flipV = false;
+	YuvColorLut m_colorLut = BuildYuvColorLut(0.0f, 1.0f, 1.0f);
+	uint8_t* m_yuvAdjustedPlane[3] = {};
+	int m_yuvAdjustedWidth = 0;
+	int m_yuvAdjustedHeight = 0;
 
 	// Staged frame: the latest decoded picture, tightly packed YUV 4:2:0.
 	// outputVideo copies into it and the render thread uploads from it, each
@@ -370,10 +409,12 @@ private:
 	ULONGLONG m_receiverSettingsChangeTick = 0;
 	bool m_receiverSettingsPendingRestart = false;
 	bool m_activePinEnabled = false;
+	bool m_activeOnDemandPin = false;
 	unsigned int m_activeDisplayWidth = 0;
 	unsigned int m_activeDisplayHeight = 0;
 	bool m_activeVideoStreaming = false;
 	volatile LONG m_restartRequested = 0;
+	volatile LONG m_receptionPaused = 0;
 	ULONGLONG m_housekeepingTick = 0;   // Last pass that checked the receiver settings
 	unsigned int m_monitorWidth = 0;    // Monitor size, refreshed about once a second
 	unsigned int m_monitorHeight = 0;
@@ -387,6 +428,9 @@ private:
 	HANDLE m_mutexServer = NULL;
 	SServerRequest m_serverRequest = {};
 	bool m_serverStartRequested = false;
+	bool m_serverPauseRequested = false;
+	bool m_onDemandPinUpdateRequested = false;
+	bool m_onDemandPinUpdateValue = false;
 	bool m_serverStopRequested = false;
 	bool m_serverStopTimedOut = false;
 	bool m_disconnectRequested = false;

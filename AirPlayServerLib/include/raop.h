@@ -104,6 +104,10 @@ RAOP_API void raop_set_log_callback(raop_t *raop, raop_log_callback_t callback, 
  * before raop_start. After too many wrong attempts the receiver replaces the
  * PIN with a new random one, which pin_request then reports. */
 RAOP_API void raop_set_password(raop_t *raop, const char *password);
+/* Enables (1) or disables (0) on-demand PIN pairing: when password is empty,
+ * normal clients still connect without a PIN, while managed devices that send
+ * POST /pair-pin-start receive a temporary 4-digit PIN via pin_request. */
+RAOP_API void raop_set_on_demand_pin(raop_t *raop, int enabled);
 /* Withdraws every PIN approval that has not completed pairing yet. Any thread. */
 RAOP_API void raop_revoke_pin_approval(raop_t *raop);
 RAOP_API void raop_set_display_size(raop_t *raop, unsigned int width, unsigned int height);

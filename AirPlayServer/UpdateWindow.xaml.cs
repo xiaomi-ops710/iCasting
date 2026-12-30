@@ -1,4 +1,6 @@
+using System;
 using System.Windows;
+using System.Windows.Interop;
 
 namespace AirPlayServer;
 
@@ -6,24 +8,33 @@ public partial class UpdateWindow : Window
 {
     private readonly string pageUrl;
 
-    internal UpdateWindow(UpdateInfo update, bool needsApproval, bool failed)
+    internal UpdateWindow(UpdateInfo update)
     {
         pageUrl = update.PageUrl;
         InitializeComponent();
-        TitleText.Text = $"{App.ProductName} {update.Tag} is available";
-        DetailText.Text = $"You have v{UpdateChecker.CurrentVersion}. The receiver will restart after any active session ends." +
-            (needsApproval ? " Windows will ask for administrator permission." : "");
-        NotesText.Text = update.Notes.Length > 0 ? update.Notes : "No release notes were provided.";
-        ProblemText.Visibility = failed ? Visibility.Visible : Visibility.Collapsed;
+        UiAnimations.AttachDialogAnimations(this);
+        TitleText.Text = $"{AppBranding.AppName} {update.Tag} が公開されています";
+        DetailText.Text = $"現在のバージョン: v{UpdateChecker.CurrentVersion}　→　最新: {update.Tag}\nGitHub のダウンロードページから最新版を入手できます。";
+        NotesText.Text = update.Notes.Length > 0 ? update.Notes : "リリースノートは記載されていません。";
     }
 
-    // Later, Esc and the title bar leave both choices unset.
-    public bool Install { get; private set; }
     public bool Skipped { get; private set; }
 
-    private void Update_Click(object sender, RoutedEventArgs e)
+    protected override void OnSourceInitialized(EventArgs e)
     {
-        Install = true;
+        base.OnSourceInitialized(e);
+        Win32.ApplyModernWindowFrame(new WindowInteropHelper(this).Handle, applyMica: true, forceDark: App.IsForcedDarkTheme);
+    }
+
+    private void OpenRelease_Click(object sender, RoutedEventArgs e)
+    {
+        if (!App.OpenExternal(pageUrl))
+        {
+            MessageBox.Show(this,
+                $"ページを開けませんでした。以下の URL にアクセスしてください。\n\n{pageUrl}",
+                AppBranding.AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
         Close();
     }
 
@@ -31,14 +42,5 @@ public partial class UpdateWindow : Window
     {
         Skipped = true;
         Close();
-    }
-
-    private void Release_Click(object sender, RoutedEventArgs e)
-    {
-        if (!App.OpenExternal(pageUrl))
-        {
-            MessageBox.Show(this, $"Could not open the release page. Download the update from:\n\n{pageUrl}",
-                App.ProductName, MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
     }
 }

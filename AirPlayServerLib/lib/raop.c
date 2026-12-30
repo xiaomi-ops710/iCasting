@@ -75,9 +75,11 @@ struct raop_s {
 	pairing_t *pairing;
 	httpd_t *httpd;
 
-	/* PIN protection. Apart from pin_generation everything is only touched
-	 * on the control thread. */
+	/* PIN protection. Apart from pin_generation and on_demand_pin_enabled,
+	 * everything is only touched on the control thread. */
 	char password[MAX_PASSWORD_LEN + 1];
+	volatile LONG on_demand_pin_enabled;
+	char on_demand_pin[MAX_PASSWORD_LEN + 1];
 	/* Approvals remember the generation they were given in; raising it
 	 * withdraws all of them. Starts at 1 so that 0 means "never approved". */
 	volatile LONG pin_generation;
@@ -480,11 +482,45 @@ raop_reset_pin_pairing(raop_t *raop)
 }
 
 static void
+raop_clear_on_demand_pin(raop_t *raop)
+{
+	SecureZeroMemory(raop->on_demand_pin, sizeof(raop->on_demand_pin));
+}
+
+static int
+raop_generate_on_demand_pin(raop_t *raop)
+{
+	raop_clear_on_demand_pin(raop);
+#ifdef WIN32
+	unsigned int value = 0;
+	if (BCryptGenRandom(NULL, (PUCHAR)&value, sizeof(value), BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0) {
+		snprintf(raop->on_demand_pin, sizeof(raop->on_demand_pin), "%04u", (value % 9999U) + 1U);
+		return 1;
+	}
+#endif
+	raop_clear_on_demand_pin(raop);
+	return 0;
+}
+
+static const char *
+raop_active_pin(const raop_t *raop)
+{
+	if (raop->password[0] != '\0') {
+		return raop->password;
+	}
+	if (raop->on_demand_pin[0] != '\0') {
+		return raop->on_demand_pin;
+	}
+	return NULL;
+}
+
+static void
 raop_clear_pin_pairing_approval(raop_t *raop)
 {
 	raop->pin_pairing_generation = 0;
 	raop->pin_pairing_remotelen = 0;
 	SecureZeroMemory(raop->pin_pairing_remote, sizeof(raop->pin_pairing_remote));
+	raop_clear_on_demand_pin(raop);
 }
 
 static LONG
@@ -549,14 +585,25 @@ raop_format_remote_address(const raop_conn_t *conn, char address[64])
  * Blocks the control thread while the prompt is open, so it is never raised
  * for a sender that was just refused. Callers make sure no other sender is
  * streaming. */
+static void
+raop_sweep_expired_on_demand_pin(raop_t *raop)
+{
+	if (raop->on_demand_pin[0] != '\0' &&
+		!raop_pin_approval_is_current(raop, raop->pin_pairing_generation, raop->pin_pairing_approved_at)) {
+		raop_reset_pin_pairing(raop);
+		raop_clear_pin_pairing_approval(raop);
+	}
+}
+
 static int
 raop_request_pin_approval(raop_conn_t *conn)
 {
 	raop_t *raop = conn->raop;
+	const char *pin = raop_active_pin(raop);
 	char address[64] = { 0 };
 	LONG generation;
 
-	if (raop->password[0] == '\0') {
+	if (pin == NULL) {
 		return 1;
 	}
 	if (raop_conn_has_pin_approval(conn)) {
@@ -571,7 +618,7 @@ raop_request_pin_approval(raop_conn_t *conn)
 		 * one that is withdrawn while the prompt is open never takes effect. */
 		generation = raop_pin_generation(raop);
 		raop_format_remote_address(conn, address);
-		if (raop->callbacks.pin_request(raop->callbacks.cls, address, raop->password) == 0) {
+		if (raop->callbacks.pin_request(raop->callbacks.cls, address, pin) == 0) {
 			raop_pin_block(conn);
 			return 0;
 		}
@@ -612,7 +659,11 @@ raop_pin_failed(raop_conn_t *conn, http_response_t *response)
 	InterlockedIncrement(&raop->pin_generation);
 	raop_reset_pin_pairing(raop);
 	raop_clear_pin_pairing_approval(raop);
-	raop_rotate_pin(raop);
+	if (raop->password[0] != '\0') {
+		raop_rotate_pin(raop);
+	} else {
+		raop->pin_failures = 0;
+	}
 	raop_pin_block(conn);
 	http_response_set_disconnect(response, 1);
 }
@@ -695,10 +746,15 @@ static void
 raop_handler_pairpinstart(raop_conn_t *conn, http_request_t *request,
 	http_response_t **response)
 {
+	int on_demand = 0;
+
 	if (conn->raop->password[0] == '\0') {
-		logger_log(conn->raop->logger, LOGGER_WARNING,
-			"Ignoring PIN pairing request while PIN protection is disabled");
-		return;
+		if (InterlockedCompareExchange(&conn->raop->on_demand_pin_enabled, 0, 0) == 0) {
+			logger_log(conn->raop->logger, LOGGER_WARNING,
+				"Ignoring PIN pairing request while PIN protection is disabled");
+			return;
+		}
+		on_demand = 1;
 	}
 	/* The prompt blocks the control thread; never let it stall the sender
 	 * that is streaming. */
@@ -706,7 +762,22 @@ raop_handler_pairpinstart(raop_conn_t *conn, http_request_t *request,
 		raop_respond_busy(conn, request, response);
 		return;
 	}
+	if (on_demand) {
+		if (raop_pin_is_blocked(conn)) {
+			raop_pairpin_fail(conn, request, response);
+			return;
+		}
+		raop_reset_pin_pairing(conn->raop);
+		raop_clear_pin_pairing_approval(conn->raop);
+		if (!raop_generate_on_demand_pin(conn->raop)) {
+			raop_pairpin_fail(conn, request, response);
+			return;
+		}
+	}
 	if (!raop_request_pin_approval(conn)) {
+		if (on_demand) {
+			raop_clear_on_demand_pin(conn->raop);
+		}
 		raop_pairpin_fail(conn, request, response);
 		return;
 	}
@@ -714,13 +785,15 @@ raop_handler_pairpinstart(raop_conn_t *conn, http_request_t *request,
 	raop_reset_pin_pairing(conn->raop);
 	raop_grant_pin_pairing_approval(conn);
 	logger_log(conn->raop->logger, LOGGER_INFO,
-		"Apple device PIN pairing approved");
+		on_demand ? "Apple device on-demand PIN pairing approved"
+			: "Apple device PIN pairing approved");
 }
 
 static void
 raop_handler_pairsetup_pin(raop_conn_t *conn, http_request_t *request,
 	http_response_t **response, char **response_data, int *response_datalen)
 {
+	const char *pin = raop_active_pin(conn->raop);
 	const char *data;
 	int data_len = 0;
 	plist_t root = NULL;
@@ -732,7 +805,7 @@ raop_handler_pairsetup_pin(raop_conn_t *conn, http_request_t *request,
 	plist_t auth_tag_node;
 	uint32_t result_len = 0;
 
-	if (conn->raop->password[0] == '\0' || !raop_has_pin_pairing_approval(conn)) {
+	if (pin == NULL || !raop_has_pin_pairing_approval(conn)) {
 		raop_pairpin_fail(conn, request, response);
 		return;
 	}
@@ -773,7 +846,7 @@ raop_handler_pairsetup_pin(raop_conn_t *conn, http_request_t *request,
 			return;
 		}
 		raop_reset_pin_pairing(conn->raop);
-		conn->raop->pin_pairing = pin_pairing_create(user, conn->raop->password,
+		conn->raop->pin_pairing = pin_pairing_create(user, pin,
 			salt, public_key);
 		SecureZeroMemory(user, strlen(user));
 		free(user);
@@ -943,6 +1016,7 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response)
 	http_response_add_header(*response, "Server", "AirTunes/845.5.1");
 
 	logger_log(conn->raop->logger, LOGGER_DEBUG, "Handling request %s with URL %s", method, url);
+	raop_sweep_expired_on_demand_pin(conn->raop);
 	// While one sender streams, others are refused before any password prompt.
 	if (!strcmp(method, "SETUP") && !raop_session_available(conn)) {
 		raop_respond_busy(conn, request, response);
@@ -1042,6 +1116,7 @@ conn_idle(void *ptr, unsigned int idle_ms)
 {
 	raop_conn_t *conn = ptr;
 
+	raop_sweep_expired_on_demand_pin(conn->raop);
 	/* A sender with a session answers TCP keep-alive probes for as long as it
 	 * is there, and one whose user is typing the PIN is given the time its
 	 * approval lasts. Anything else that stays silent only holds a slot. */
@@ -1058,6 +1133,7 @@ conn_destroy(void *ptr)
 	/* This is done in case TEARDOWN was not called */
 	raop_conn_destroy_streams(conn);
 	raop_release_session(conn);
+	raop_sweep_expired_on_demand_pin(conn->raop);
 
 	free(conn->local);
 	free(conn->remote);
@@ -1229,6 +1305,17 @@ raop_set_password(raop_t *raop, const char *password)
 }
 
 void
+raop_set_on_demand_pin(raop_t *raop, int enabled)
+{
+	assert(raop);
+
+	InterlockedExchange(&raop->on_demand_pin_enabled, enabled ? 1 : 0);
+	if (!enabled) {
+		InterlockedIncrement(&raop->pin_generation);
+	}
+}
+
+void
 raop_revoke_pin_approval(raop_t *raop)
 {
 	assert(raop);
@@ -1295,4 +1382,6 @@ raop_stop(raop_t *raop)
 {
 	assert(raop);
 	httpd_stop(raop->httpd);
+	raop_reset_pin_pairing(raop);
+	raop_clear_pin_pairing_approval(raop);
 }

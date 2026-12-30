@@ -34,7 +34,7 @@ public:
 	void Render(const SDL_Rect& mainDestination, const SDL_Rect& captureBounds,
 		int mainRenderWidth, int mainRenderHeight, int rotation,
 		bool connected, bool videoVisible, bool mainWindowMinimized,
-		bool capturePrivacyActive);
+		bool capturePrivacyActive, SDL_RendererFlip flip = SDL_FLIP_NONE);
 	void HandleRendererReset();
 	// Blanks the surface at once and takes the window off screen shortly after.
 	void Hide();

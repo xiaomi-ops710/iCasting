@@ -61,6 +61,11 @@ public:
 	// The sender dropped its queued audio (seek, pause or track change). Audio
 	// that has not been played yet should be discarded.
 	virtual void audioFlushed(const char* remoteName, const char* remoteDeviceId) {}
+	// RTP timestamp progress reported by the sender ("progress: start/curr/end").
+	virtual void audioProgressChanged(unsigned int start, unsigned int curr, unsigned int end,
+		const char* remoteName, const char* remoteDeviceId) {}
+	// Reports the active sender's IP address right before connected().
+	virtual void sessionAddressChanged(const char* remoteAddress) {}
 	// One of FG_EVENT_*. Carries no sender-supplied text, unlike log().
 	virtual void receiverEvent(int event) {}
 
@@ -101,6 +106,9 @@ AIRPLAYSERVER_API void fgServerDisconnect(void* handle);
 // Withdraws every PIN approval that has not completed pairing yet. Call it
 // when the PIN prompt is closed, cancelled or times out.
 AIRPLAYSERVER_API void fgServerRevokePinApproval(void* handle);
+// Enables (1) or disables (0) on-demand PIN pairing for managed senders that
+// send POST /pair-pin-start while normal PIN protection is off.
+AIRPLAYSERVER_API void fgServerSetOnDemandPin(void* handle, int enabled);
 // Sends a DACP command such as "playpause", "nextitem", "previtem",
 // "volumeup" or "volumedown" to the sender. Blocks for up to a few seconds.
 // Returns 1 if the sender accepted it.

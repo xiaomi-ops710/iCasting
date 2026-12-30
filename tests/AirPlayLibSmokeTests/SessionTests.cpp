@@ -14,6 +14,7 @@
 #include "airplay.h"
 #include "raop.h"
 #include "plist/plist/plist.h"
+#include "../../AirPlayCore/YuvConvert.h"
 
 namespace {
 
@@ -630,8 +631,132 @@ void checkVideoStreaming()
 
 } // namespace
 
+void checkYuvConvertAndRotation()
+{
+	// 4x2 image: left 2x2 is pure red-ish, right 2x2 is pure white/black blocks.
+	// Using JPEG full-range matrix:
+	//   White: Y=255, U=128, V=128 -> (255,255,255)
+	//   Black: Y=0,   U=128, V=128 -> (0,0,0)
+	//   Red:   Y=76,  U=85,  V=255 -> R~255, G~0, B~0
+	//   Blue:  Y=29,  U=255, V=107 -> R~0, G~0, B~255
+	const uint8_t y[8] = {
+		76, 76, 255, 255,
+		29, 29,   0,   0,
+	};
+	const uint8_t u[2] = { 85, 128 };
+	const uint8_t v[2] = { 255, 128 };
+	// Top row left=(76,85,255) red, top row right=(255,128,128) white;
+	// Bottom row left=(29,85,255) -> actually keep 2x2 uniform quadrants on 4x2:
+	uint8_t y2[8] = {
+		255, 255, 0, 0,
+		255, 255, 0, 0,
+	};
+	uint8_t u2[2] = { 128, 128 };
+	uint8_t v2[2] = { 128, 128 };
+	(void)y; (void)u; (void)v;
+
+	// Color accuracy check: Red (76,85,255), Green (150,44,21), Blue (29,255,107), White (255,128,128), Black (0,128,128).
+	auto checkColor = [](uint8_t cy, uint8_t cu, uint8_t cv, int er, int eg, int eb) {
+		uint8_t yp[4] = { cy, cy, cy, cy };
+		uint8_t up[1] = { cu };
+		uint8_t vp[1] = { cv };
+		uint8_t bgra[16] = {};
+		int ow = 0, oh = 0;
+		ConvertYuv420pToBgraRotated(yp, 2, up, 1, vp, 1, 2, 2, 0, bgra, &ow, &oh);
+		CHECK(ow == 2 && oh == 2 && bgra[3] == 255);
+		CHECK(abs((int)bgra[2] - er) <= 3 && abs((int)bgra[1] - eg) <= 3 && abs((int)bgra[0] - eb) <= 3);
+	};
+	checkColor(255, 128, 128, 255, 255, 255);
+	checkColor(0, 128, 128, 0, 0, 0);
+	checkColor(76, 85, 255, 255, 0, 0);
+	checkColor(150, 44, 21, 0, 255, 0);
+	checkColor(29, 255, 107, 0, 0, 255);
+
+	// Rotation check on 4x2 (left=white, right=black):
+	uint8_t bgra[32] = {};
+	int ow = 0, oh = 0;
+	ConvertYuv420pToBgraRotated(y2, 4, u2, 2, v2, 2, 4, 2, 0, bgra, &ow, &oh);
+	CHECK(ow == 4 && oh == 2 && bgra[0] == 255 && bgra[3 * 4] == 0);
+
+	ConvertYuv420pToBgraRotated(y2, 4, u2, 2, v2, 2, 4, 2, 90, bgra, &ow, &oh);
+	CHECK(ow == 2 && oh == 4 && bgra[0] == 255 && bgra[(3 * 2) * 4] == 0);
+
+	ConvertYuv420pToBgraRotated(y2, 4, u2, 2, v2, 2, 4, 2, 180, bgra, &ow, &oh);
+	CHECK(ow == 4 && oh == 2 && bgra[0] == 0 && bgra[3 * 4] == 255);
+
+	ConvertYuv420pToBgraRotated(y2, 4, u2, 2, v2, 2, 4, 2, 270, bgra, &ow, &oh);
+	CHECK(ow == 2 && oh == 4 && bgra[0] == 0 && bgra[(3 * 2) * 4] == 255);
+
+	// YUV color LUT identity, NaN sanitization, and boundary clamping checks.
+	YuvColorLut idLut = BuildYuvColorLut(0.0f, 1.0f, 1.0f);
+	CHECK(idLut.isIdentity);
+	for (int i = 0; i < 256; ++i) {
+		CHECK(idLut.yLut[i] == (uint8_t)i && idLut.uvLut[i] == (uint8_t)i);
+	}
+	YuvColorLut nanLut = BuildYuvColorLut(NAN, INFINITY, -NAN);
+	CHECK(nanLut.isIdentity);
+
+	YuvColorLut maxBright = BuildYuvColorLut(1.0f, 1.0f, 1.0f);
+	CHECK(!maxBright.isIdentity && maxBright.yLut[200] == 255 && maxBright.yLut[128] == 255);
+	YuvColorLut minBright = BuildYuvColorLut(-1.0f, 1.0f, 1.0f);
+	CHECK(!minBright.isIdentity && minBright.yLut[0] == 0 && minBright.yLut[128] == 0);
+	YuvColorLut highContrast = BuildYuvColorLut(0.0f, 2.0f, 1.0f);
+	CHECK(!highContrast.isIdentity && highContrast.yLut[200] == 255 && highContrast.yLut[50] == 0);
+	YuvColorLut grayLut = BuildYuvColorLut(0.0f, 1.0f, 0.0f);
+	CHECK(!grayLut.isIdentity && grayLut.uvLut[0] == 128 && grayLut.uvLut[255] == 128);
+	// Pure red converted with saturation=0 must yield exact grayscale (R == G == B).
+	{
+		uint8_t ry[4] = { 76, 76, 76, 76 };
+		uint8_t ru[1] = { 85 };
+		uint8_t rv[1] = { 255 };
+		uint8_t gOut[16] = {};
+		ConvertYuv420pToBgraAdjusted(ry, 2, ru, 1, rv, 1, 2, 2, 0, false, false, &grayLut, gOut, &ow, &oh);
+		CHECK(gOut[0] == gOut[1] && gOut[1] == gOut[2]);
+	}
+
+	// All 16 combinations of rotation x screen-space FlipH x FlipV on 4x2 unique-intensity image.
+	uint8_t uniqY[8] = { 10, 40, 80, 120, 150, 180, 210, 240 };
+	uint8_t uniqU[2] = { 128, 128 };
+	uint8_t uniqV[2] = { 128, 128 };
+	const int rotations[4] = { 0, 90, 180, 270 };
+	for (int ri = 0; ri < 4; ++ri) {
+		int rot = rotations[ri];
+		for (int fh = 0; fh < 2; ++fh) {
+			for (int fv = 0; fv < 2; ++fv) {
+				bool screenH = fh != 0;
+				bool screenV = fv != 0;
+				uint8_t actual[32] = {};
+				int aw = 0, ah = 0;
+				ConvertYuv420pToBgraAdjusted(uniqY, 4, uniqU, 2, uniqV, 2, 4, 2,
+					rot, screenH, screenV, nullptr, actual, &aw, &ah);
+
+				bool sdlFlipH = false, sdlFlipV = false;
+				ComputeSdlFlipForScreenFlip(rot, screenH, screenV, &sdlFlipH, &sdlFlipV);
+
+				// Simulate SDL_RenderCopyEx order: PreFlip first, then rotate clockwise.
+				uint8_t preFlipY[8] = {};
+				for (int sy = 0; sy < 2; ++sy) {
+					for (int sx = 0; sx < 4; ++sx) {
+						int px = sdlFlipH ? (3 - sx) : sx;
+						int py = sdlFlipV ? (1 - sy) : sy;
+						preFlipY[py * 4 + px] = uniqY[sy * 4 + sx];
+					}
+				}
+				uint8_t expected[32] = {};
+				int ew = 0, eh = 0;
+				ConvertYuv420pToBgraRotated(preFlipY, 4, uniqU, 2, uniqV, 2, 4, 2, rot, expected, &ew, &eh);
+				CHECK(aw == ew && ah == eh);
+				CHECK(memcmp(actual, expected, (size_t)aw * ah * 4) == 0);
+			}
+		}
+	}
+
+	puts("Validated YUV420P->BGRA JPEG color matrix, LUT boundaries, and 16x rotation+flip combinations.");
+}
+
 int run_session_tests(void)
 {
+	checkYuvConvertAndRotation();
 	checkVideoStreaming();
 	checkMirrorSession();
 	checkAudioOnlySession();

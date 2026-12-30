@@ -16,6 +16,7 @@
 #define AP_SERVER_OFFLINE 0
 #define AP_SERVER_RUNNING 1
 #define AP_SERVER_STARTING 2
+#define AP_SERVER_PAUSED 3
 
 // Why the receiver is offline (ApStats.serverError).
 #define AP_SERVER_ERROR_NONE 0
@@ -49,6 +50,7 @@ typedef struct ApConfig
 	int screenCastCrop;
 	int localVolume;
 	int videoStreaming;     // Play videos from a URL; no effect with pinEnabled
+	int onDemandPin;        // Allow managed senders requesting /pair-pin-start while pinEnabled == 0
 } ApConfig;
 
 // Called on native threads. Strings are UTF-8 and only valid during the call.
@@ -80,6 +82,11 @@ typedef struct ApCallbacks
 	// ap_get_stream_view returns, with or without a connected session. Also
 	// called with 1 when one video replaces another.
 	void(__cdecl* videoStreamChanged)(int playing);
+	// Identity of the connected AirPlay sender (called after connectionChanged(1)).
+	void(__cdecl* deviceInfoChanged)(const char* deviceName, const char* deviceId,
+		const char* model, const char* pairingFingerprint, const char* remoteIp);
+	// Playback progress RTP timestamps reported by the audio sender.
+	void(__cdecl* audioProgressChanged)(unsigned int start, unsigned int curr, unsigned int end);
 } ApCallbacks;
 
 // Packed to 4 so the layout does not depend on 64-bit field alignment rules,
@@ -138,14 +145,23 @@ AP_API HWND __cdecl ap_get_view(void);
 AP_API HWND __cdecl ap_get_stream_view(void);
 AP_API void __cdecl ap_set_config(const ApConfig* config);
 AP_API int __cdecl ap_rotate(void);
+AP_API void __cdecl ap_set_rotation(int degrees);
 AP_API void __cdecl ap_reset_view(void);
 AP_API void __cdecl ap_restart_receiver(void);
+AP_API void __cdecl ap_set_paused(int paused);
+AP_API void __cdecl ap_set_video_frozen(int frozen, int muteAudio);
+AP_API void __cdecl ap_set_video_adjustments(int flipH, int flipV, float brightness, float contrast, float saturation);
+AP_API void __cdecl ap_set_blocked_devices(const char* blockedEntriesUtf8);
 // Ends the session and a video from a URL.
 AP_API void __cdecl ap_disconnect(void);
 // Queues a DACP command for the sender: "playpause", "nextitem", "previtem",
 // "volumeup" or "volumedown". Sent on a worker thread; failures are logged.
 AP_API void __cdecl ap_remote_command(const char* command);
 AP_API void __cdecl ap_set_capture_privacy(int enabled);
+// Copies the latest decoded video frame as rotated BGRA32 (full-range JPEG matrix matching SDL2).
+// Pass outBgra == NULL to query the required buffer size and dimensions.
+// Returns bytes written/required, or 0 if no frame is available.
+AP_API int __cdecl ap_copy_frame_bgra(unsigned char* outBgra, int capacity, int* outWidth, int* outHeight);
 AP_API void __cdecl ap_get_stats(ApStats* stats);
 // Answers a pinRequest. Returns 1 if the request was still waiting and the
 // answer was taken, 0 if it had already timed out or been replaced.

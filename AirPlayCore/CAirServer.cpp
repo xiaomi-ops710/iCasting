@@ -37,7 +37,7 @@ static std::string getHostName()
 
 int CAirServer::start(CSDLPlayer* pPlayer, const char* serverName,
 	const char* password, unsigned int displayWidth, unsigned int displayHeight,
-	bool videoStreaming)
+	bool videoStreaming, bool onDemandPin)
 {
     stop();
     m_pCallback->setPlayer(pPlayer);
@@ -50,6 +50,7 @@ int CAirServer::start(CSDLPlayer* pPlayer, const char* serverName,
     m_pServer = fgServerStartWithDisplay(finalServerName.c_str(), 5001, 7001,
 		m_pCallback, password, displayWidth, displayHeight, videoStreaming ? 1 : 0);
 	if (m_pServer != NULL) {
+		fgServerSetOnDemandPin(m_pServer, onDemandPin ? 1 : 0);
 		return FG_SERVER_OK;
 	}
 	int error = fgServerLastStartError();
@@ -80,6 +81,13 @@ void CAirServer::revokePinApproval()
 {
 	if (m_pServer != NULL) {
 		fgServerRevokePinApproval(m_pServer);
+	}
+}
+
+void CAirServer::setOnDemandPin(bool enabled)
+{
+	if (m_pServer != NULL) {
+		fgServerSetOnDemandPin(m_pServer, enabled ? 1 : 0);
 	}
 }
 

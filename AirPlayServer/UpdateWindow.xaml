@@ -1,8 +1,9 @@
 <Window x:Class="AirPlayServer.UpdateWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Update available" Width="500" SizeToContent="Height" ResizeMode="NoResize"
-        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+        Title="新しいバージョンが利用可能です" Icon="pack://application:,,,/iCasting.ico" Width="520" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        FontFamily="{StaticResource AppFont}">
     <DockPanel Margin="24">
         <Grid DockPanel.Dock="Bottom" Margin="0,24,0,0">
             <Grid.ColumnDefinitions>
@@ -11,22 +12,19 @@
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <Button Content="Skip this version" Click="Skip_Click"/>
-            <Button Grid.Column="2" Content="Later" MinWidth="88" IsCancel="True"/>
-            <Button Grid.Column="3" Content="Update now" MinWidth="104" Margin="8,0,0,0" IsDefault="True"
-                    Style="{DynamicResource AccentButtonStyle}" Click="Update_Click"/>
+            <Button Content="このバージョンをスキップ" Click="Skip_Click" Padding="12,6"/>
+            <Button Grid.Column="2" Content="あとで" MinWidth="80" IsCancel="True" Padding="12,6"/>
+            <Button Grid.Column="3" Content="ダウンロードページを開く" Margin="8,0,0,0" IsDefault="True"
+                    Style="{DynamicResource AccentButtonStyle}" Click="OpenRelease_Click" Padding="14,6"/>
         </Grid>
         <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="380">
-            <StackPanel Margin="0,0,12,0">
+            <StackPanel Margin="0,0,8,0">
                 <TextBlock x:Name="TitleText" Style="{DynamicResource SubtitleTextBlockStyle}" TextWrapping="Wrap"/>
-                <TextBlock x:Name="DetailText" TextWrapping="Wrap" Margin="0,8,0,0"/>
-                <TextBlock x:Name="ProblemText" Style="{StaticResource Warning}" Margin="0,8,0,0" Visibility="Collapsed"
-                           Text="The update couldn’t be installed. Try again or download it from GitHub."/>
-                <DockPanel Margin="0,20,0,8">
-                    <TextBlock DockPanel.Dock="Right"><Hyperlink Click="Release_Click">View on GitHub</Hyperlink></TextBlock>
-                    <TextBlock Text="Release notes" FontWeight="SemiBold"/>
-                </DockPanel>
-                <TextBlock x:Name="NotesText" TextWrapping="Wrap"/>
+                <TextBlock x:Name="DetailText" Style="{StaticResource Description}" Margin="0,8,0,0"/>
+                <TextBlock Text="リリースノート" FontWeight="SemiBold" Margin="0,18,0,8"/>
+                <Border Style="{StaticResource Card}" Padding="14,12">
+                    <TextBlock x:Name="NotesText" TextWrapping="Wrap" FontSize="12.5" LineHeight="19"/>
+                </Border>
             </StackPanel>
         </ScrollViewer>
     </DockPanel>

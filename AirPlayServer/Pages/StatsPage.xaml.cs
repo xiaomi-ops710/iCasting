@@ -1,44 +1,38 @@
 using System;
 using System.Runtime.InteropServices;
-using System.Windows;
-using System.Windows.Input;
-using System.Windows.Interop;
+using System.Windows.Controls;
 using System.Windows.Threading;
 
 namespace AirPlayServer;
 
-public partial class PerfWindow : Window
+public partial class StatsPage : UserControl
 {
     private const string NoValue = "--";
-
     private readonly DispatcherTimer timer;
 
-    public PerfWindow()
+    public StatsPage()
     {
         InitializeComponent();
         timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         timer.Tick += (_, _) => Refresh();
-        Refresh();
-        timer.Start();
     }
 
-    protected override void OnSourceInitialized(EventArgs e)
+    internal void SetActive(bool active)
     {
-        base.OnSourceInitialized(e);
-        Win32.RemoveMinimizeAndMaximize(new WindowInteropHelper(this).Handle);
+        if (active)
+        {
+            Refresh();
+            timer.Start();
+        }
+        else
+        {
+            timer.Stop();
+        }
     }
 
-    protected override void OnClosed(EventArgs e)
-    {
-        timer.Stop();
-        base.OnClosed(e);
-    }
-
-    // A value the receiver has no reading for is shown as NoValue, not as zero.
     private unsafe void Refresh()
     {
         ApStats stats = Native.GetStats();
-        // Without pacing there is no rate to aim for.
         bool paced = stats.TargetFps > 0 && float.IsFinite(stats.TargetFps);
 
         SourceFpsText.Text = stats.SourceFps > 0 ? $"{stats.SourceFps:0.0}" : NoValue;
@@ -64,26 +58,27 @@ public partial class PerfWindow : Window
             : stats.TotalBytes > 1073741824UL ? $"{stats.TotalBytes / 1073741824.0:0.00} GB"
             : $"{stats.TotalBytes / 1048576.0:0.0} MB";
         FramesText.Text = stats.TotalFrames == 0 ? NoValue
-            : stats.DroppedFrames > 0 ? $"{stats.TotalFrames} | {stats.DroppedFrames} dropped"
-            : $"{stats.TotalFrames} | stable";
+            : stats.DroppedFrames > 0 ? $"{stats.TotalFrames} | ドロップ {stats.DroppedFrames}"
+            : $"{stats.TotalFrames} | 安定";
         UptimeText.Text = stats.ConnectionSeconds > 0 ? Uptime((int)stats.ConnectionSeconds) : NoValue;
         ReceiverText.Text = stats.ServerState switch
         {
-            Native.ServerRunning => "Advertised",
-            Native.ServerStarting => "Starting",
-            _ => "Offline",
+            Native.ServerRunning => "公開中",
+            Native.ServerStarting => "起動中",
+            Native.ServerPaused => "受付一時停止中",
+            _ => "停止中",
         };
 
         string renderer = Marshal.PtrToStringAnsi((nint)stats.Renderer) ?? "";
         RendererText.Text = renderer.Length > 0 ? renderer : NoValue;
         TargetText.Text = paced ? $"{stats.TargetFps:0} fps" : NoValue;
         ZoomText.Text = $"{stats.Zoom:0.00}×";
-        RotationText.Text = $"{stats.Rotation} deg";
-        CleanFeedText.Text = stats.CleanFeedReady != 0 ? "Ready" : "Off";
+        RotationText.Text = $"{stats.Rotation}°";
+        CleanFeedText.Text = stats.CleanFeedReady != 0 ? "準備完了" : "オフ";
 
-        SampleRateText.Text = stats.AudioStreamRate <= 0 ? "No audio"
+        SampleRateText.Text = stats.AudioStreamRate <= 0 ? "音声なし"
             : stats.AudioStreamRate == stats.AudioDeviceRate ? $"{stats.AudioStreamRate} Hz"
-            : $"{stats.AudioStreamRate} Hz, resampled to {stats.AudioDeviceRate} Hz";
+            : $"{stats.AudioStreamRate} Hz（{stats.AudioDeviceRate} Hz に変換）";
         SenderVolumeText.Text = $"{MainWindow.Percent(stats.SenderVolume)}%";
         InputLevelText.Text = stats.AudioStreamRate > 0 ? $"{MainWindow.Percent(stats.InputLevel)}%" : NoValue;
         UnderrunsText.Text = stats.AudioStreamRate > 0 ? $"{stats.AudioUnderruns}" : NoValue;
@@ -110,18 +105,8 @@ public partial class PerfWindow : Window
         int hours = totalSeconds / 3600;
         int minutes = totalSeconds % 3600 / 60;
         int seconds = totalSeconds % 60;
-        if (hours > 0) return $"{hours}h {minutes:00}m {seconds:00}s";
-        if (minutes > 0) return $"{minutes}m {seconds:00}s";
-        return $"{seconds}s";
-    }
-
-    // Shortcuts also work while this window has the focus. Esc is left out: it
-    // leaves fullscreen only when pressed in the main window.
-    private void Window_KeyDown(object sender, KeyEventArgs e)
-    {
-        if (Owner is MainWindow main && e.Key != Key.Escape)
-        {
-            main.HandleKeyDown(e);
-        }
+        if (hours > 0) return $"{hours}時間 {minutes:00}分 {seconds:00}秒";
+        if (minutes > 0) return $"{minutes}分 {seconds:00}秒";
+        return $"{seconds}秒";
     }
 }

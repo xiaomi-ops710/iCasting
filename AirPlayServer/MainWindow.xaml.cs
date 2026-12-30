@@ -1,10 +1,12 @@
 using System;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
-using System.Linq;
+using System.Net.NetworkInformation;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -19,56 +21,77 @@ namespace AirPlayServer;
 
 public partial class MainWindow : Window
 {
+    private enum NavPage
+    {
+        Home,
+        Diagnostics,
+        History,
+        Shortcuts,
+        Stats,
+        Settings,
+        Video,
+    }
+
     private const double PipLongEdge = 420;
     private const double PipMinLongEdge = 240;
     private const double PipEdgeMargin = 24;
     private const int ConnectVolume = 30;
+    private const double PanelWidth = 292;
+    private const double NavExpandedWidth = 236;
+    private const double NavCollapsedWidth = 48;
     private static readonly TimeSpan ServerStartGrace = TimeSpan.FromSeconds(5);
-    private const double PanelWidth = 320;
     private static readonly Duration PanelSlideDuration = new(TimeSpan.FromMilliseconds(200));
-    private static readonly Duration FadeDuration = new(TimeSpan.FromMilliseconds(200));
-    // How long a requested disconnect may take to be counted as the user's.
     private static readonly TimeSpan SessionEndGrace = TimeSpan.FromSeconds(5);
-    // A cover and the track details that belong to it arrive within this.
     private static readonly TimeSpan CoverArtTrackWindow = TimeSpan.FromSeconds(2);
-    // Track details and cover art can arrive this long before their session.
     private static readonly TimeSpan EarlyDetailsWindow = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan RecentDropWindow = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan CleanFeedStartGrace = TimeSpan.FromSeconds(2);
 
     private const int VkEscape = 0x1B;
-    private const int VkF1 = 0x70;
 
     private readonly Settings settings;
+    private readonly DeviceHistoryStore deviceStore;
+    private readonly ShortcutManager shortcutManager;
     private readonly string hostName;
     private readonly DispatcherTimer statsTimer;
     private readonly DispatcherTimer disconnectTimer;
     private readonly DispatcherTimer saveTimer;
+    private readonly DispatcherTimer networkDebounceTimer;
+    private readonly DispatcherTimer screenshotBannerTimer;
+    private readonly DispatcherTimer deviceAdjustSavedTimer;
     private readonly Drawing.Icon? trayIcon = LoadTrayIcon();
     private readonly Forms.ContextMenuStrip trayMenu = new();
+    private readonly Forms.ToolStripMenuItem trayPauseItem;
     private readonly Forms.NotifyIcon tray;
     private nint hwnd;
     private VideoHost? videoHost;
     private VideoHost? streamHost;
     private PinWindow? pinWindow;
-    private PerfWindow? perfWindow;
     private ApStats lastStats;
+
+    private NavPage currentPage = NavPage.Home;
+    private NavPage pageBeforeStats = NavPage.Home;
+    private bool navCollapsedOverride;
 
     private bool connected;
     private string connectedName = "";
+    private string? currentDeviceKey;
+    private bool sessionAutoFullscreen;
+    private int sessionQualityPreset;
+    private bool videoFrozen;
     private bool senderPaused;
-    // A video from a URL is playing. That needs no connected session, and it
-    // is shown instead of a mirrored screen.
     private bool streaming;
+    private bool receptionPaused;
     private string trackTitle = "";
     private string trackArtist = "";
     private string trackAlbum = "";
     private DateTime trackInfoTime;
     private DateTime coverArtTime;
-    // Changes whenever the cover on screen, or on its way there, stops being wanted.
     private int coverArtVersion;
     private byte[]? queuedCoverArt;
     private bool decodingCoverArt;
+    private AudioProgressState? audioProgress;
+    private DateTime audioProgressTime;
     private bool disconnectNotice;
     private int serverState = Native.ServerStarting;
     private DateTime serverStartingSince = DateTime.UtcNow;
@@ -79,16 +102,17 @@ public partial class MainWindow : Window
     private bool videoReady;
     private bool sessionVideoSeen;
     private DateTime sessionEndRequested;
-    // The volume in effect. The saved one only changes when the user moves a slider.
     private int volume;
     private ulong droppedFrames;
     private DateTime lastDropTime;
     private DateTime cleanFeedWaitingSince;
-    private FirewallStatus firewallStatus = FirewallStatus.Unknown;
-    private int firewallCheckId;
-    private int firewallChecksRunning;
+    private DiagnosticSnapshot diagnostics;
+    private int diagnosticsCheckId;
+    private int diagnosticsChecksRunning;
+    private string? dismissedBannerKey;
+    private string currentBannerKey = "";
+    private string? lastScreenshotPath;
     private bool controlsPanelShown;
-    // Capture privacy keeps the panel open without touching the saved choice.
     private bool controlsForcedOpen;
     private bool fullscreen;
     private bool pip;
@@ -99,7 +123,6 @@ public partial class MainWindow : Window
     private bool quitting;
     private bool updatingControls = true;
 
-    // Restored when leaving fullscreen or picture in picture.
     private WindowStyle savedStyle;
     private ResizeMode savedResizeMode;
     private WindowState savedState;
@@ -108,18 +131,25 @@ public partial class MainWindow : Window
     private double savedMinWidth;
     private double savedMinHeight;
 
-    // The window before the session's video was first fitted into it, where
-    // the latest fit left it, and whether only the fits have moved it since.
     private Win32.Rect? preSessionRect;
     private double preSessionScale;
     private Win32.Rect fittedRect;
     private bool fitsUntouched;
 
-    internal MainWindow(Settings settings, string hostName)
+    internal MainWindow(Settings settings, string hostName, DiagnosticSnapshot initialDiagnostics)
     {
         this.settings = settings;
         this.hostName = hostName;
+        diagnostics = initialDiagnostics;
+        deviceStore = DeviceHistoryStore.Load();
+        shortcutManager = ShortcutManager.Load();
+        sessionQualityPreset = settings.QualityPreset;
+        sessionAutoFullscreen = settings.AutoFullscreenOnConnect;
         InitializeComponent();
+
+        Title = AppBranding.AppName;
+        PipTitleText.Text = AppBranding.AppName;
+        Topmost = settings.AlwaysOnTop;
 
         statsTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         statsTimer.Tick += (_, _) => RefreshStats();
@@ -136,20 +166,61 @@ public partial class MainWindow : Window
             saveTimer.Stop();
             SaveSettings();
         };
+        networkDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        networkDebounceTimer.Tick += (_, _) =>
+        {
+            networkDebounceTimer.Stop();
+            CheckDiagnostics();
+        };
+        screenshotBannerTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
+        screenshotBannerTimer.Tick += (_, _) =>
+        {
+            screenshotBannerTimer.Stop();
+            ScreenshotBanner.Visibility = Visibility.Collapsed;
+        };
+        deviceAdjustSavedTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.5) };
+        deviceAdjustSavedTimer.Tick += (_, _) =>
+        {
+            deviceAdjustSavedTimer.Stop();
+            DeviceAdjustSavedText.Visibility = Visibility.Collapsed;
+        };
+
+        WirePageEvents();
+
+        trayPauseItem = new Forms.ToolStripMenuItem("接続受付を一時停止") { CheckOnClick = false };
+        trayPauseItem.Click += (_, _) => Dispatcher.BeginInvoke(() => SetReceptionPaused(!receptionPaused));
         tray = CreateTray();
+
         updateTimer.Tick += (_, _) => CheckForUpdates();
         IsVisibleChanged += (_, _) => OnShownOrHidden();
         StateChanged += (_, _) => OnShownOrHidden();
         Activated += (_, _) => QueueUpdatePrompt();
+        Loaded += (_, _) =>
+        {
+            UpdateNavIndicator(animate: false);
+            HomePageView.PlayEntranceAnimation();
+        };
 
+        NetworkChange.NetworkAddressChanged += OnSystemNetworkChanged;
+        NetworkChange.NetworkAvailabilityChanged += OnSystemNetworkChanged;
+
+        AlwaysOnTopToggle.IsChecked = settings.AlwaysOnTop;
+        FreezeMuteAudioCheck.IsChecked = settings.FreezeMuteAudio;
         ScreenCastCheck.IsChecked = settings.ScreenCastEnabled;
         HideInterfaceCheck.IsChecked = settings.ScreenCastHideInterface;
         CropCheck.IsChecked = settings.ScreenCastCropToVideo;
+        ScreenCastExpander.IsExpanded = settings.ScreenCastEnabled;
+        ScreenCastOnBadge.Visibility = settings.ScreenCastEnabled ? Visibility.Visible : Visibility.Collapsed;
         QualityCombo.SelectedIndex = settings.QualityPreset;
         volume = StartVolume;
         ShowVolume();
+        LoadVideoAdjustmentsIntoControls(
+            settings.VideoFlipH, settings.VideoFlipV,
+            settings.VideoBrightness, settings.VideoContrast, settings.VideoSaturation);
         updatingControls = false;
 
+        ApplyNavRailLayout(animate: false);
+        SyncSidebarKeyBadges();
         UpdateView();
     }
 
@@ -159,15 +230,83 @@ public partial class MainWindow : Window
 
     private bool VideoShown => connected && videoReady && !streaming;
 
+    private bool HasActiveMedia => VideoShown || streaming;
+
     private bool ControlsWanted => settings.ShowControls || controlsForcedOpen;
 
-    // Senders often report full volume when they connect, so every session
-    // starts quietly and the user turns it up. The receiver is kept at this
-    // volume between sessions: audio can start before the UI hears of it.
     private int StartVolume => Math.Min(settings.LocalVolume, ConnectVolume);
 
-    // Dialogs are never taller than the screen the window is on.
     private double MaxDialogHeight => Win32.GetWorkArea(hwnd).Height / DpiScale;
+
+    private string DisplayConnectedName
+    {
+        get
+        {
+            DeviceRecord? rec = deviceStore.FindByKey(currentDeviceKey);
+            if (rec != null)
+            {
+                return rec.DisplayName;
+            }
+            return connectedName;
+        }
+    }
+
+    private void WirePageEvents()
+    {
+        HomePageView.OpenDiagnosticsRequested += () => NavigateTo(NavPage.Diagnostics);
+        HomePageView.OpenHistoryRequested += () => NavigateTo(NavPage.History);
+        HomePageView.ReceptionPauseToggled += SetReceptionPaused;
+        HomePageView.RestartReceiverRequested += () =>
+        {
+            receptionPaused = false;
+            UpdateTrayPauseMenu();
+            Native.RestartReceiver();
+            UpdateHome();
+        };
+        HomePageView.RestartBonjourRequested += RestartBonjourAsync;
+        HomePageView.BannerActionRequested += HandleBannerActionAsync;
+        HomePageView.DismissBannerRequested += () =>
+        {
+            dismissedBannerKey = currentBannerKey;
+            UpdateHome();
+        };
+        HomePageView.IgnoreVpnRequested += IgnoreVpnAsync;
+        HomePageView.EnablePinRequested += () =>
+        {
+            settings.RequirePin = true;
+            ApplySettings();
+            SettingsPageView.SyncFromSettings();
+            UpdateHome();
+        };
+        HomePageView.RemoteCommandRequested += command =>
+        {
+            if (connected)
+            {
+                Native.RemoteCommand(command);
+            }
+        };
+        HomePageView.VolumeChanged += SetVolume;
+        HomePageView.DisconnectRequested += () => RequestDisconnect(fromWindowClose: false);
+
+        HistoryPageView.Initialize(
+            deviceStore,
+            onDeviceChanged: OnDeviceRecordUpdated,
+            onBlockListChanged: PushBlockedDevices);
+
+        ShortcutsPageView.Initialize(shortcutManager, SyncSidebarKeyBadges);
+
+        SettingsPageView.CheckRequested += () => CheckForUpdates(manual: true);
+        SettingsPageView.UpdateOptionsChanged += UpdateOptionsChanged;
+        SettingsPageView.OpenSetupWizardRequested += OpenSetupWizard;
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        // VideoHost の SDL2 HWND との干渉を避けるためタイトルバーのみ同期する。
+        Win32.ApplyModernWindowFrame(
+            new WindowInteropHelper(this).Handle, applyMica: false, forceDark: App.IsForcedDarkTheme);
+    }
 
     internal unsafe bool StartReceiver()
     {
@@ -181,62 +320,411 @@ public partial class MainWindow : Window
             return false;
         }
 
-        // Created only now: HwndHost asks for the child window as soon as it is
-        // part of a window that has a handle.
+        PushBlockedDevices();
+        PushVideoAdjustmentsFromControls();
+
         videoHost = new VideoHost(Native.GetView()) { Visibility = Visibility.Collapsed };
         VideoArea.Children.Add(videoHost);
         streamHost = new VideoHost(Native.GetStreamView()) { Visibility = Visibility.Collapsed };
         VideoArea.Children.Add(streamHost);
 
+        DiagnosticsPageView.Initialize(
+            diagnostics,
+            settings,
+            isStartupFlow: false,
+            onSettingsChanged: () =>
+            {
+                ScheduleSave();
+                SettingsPageView.SyncFromSettings();
+            },
+            onSnapshotUpdated: snapshot =>
+            {
+                diagnostics = snapshot;
+                UpdateHome();
+            },
+            getReceptionPaused: () => receptionPaused,
+            getHostName: () => hostName,
+            getExtraSensitiveTokens: () => deviceStore.GetSensitiveTokens());
+
+        SettingsPageView.Initialize(
+            settings,
+            hostName,
+            hwnd,
+            ApplySettings,
+            () => NavigateTo(NavPage.Diagnostics),
+            CheckDiagnostics,
+            () => Quit());
+        RefreshUpdateStatus();
+
         UpdateCaptureExclusion();
         UpdateStatsTimer();
-        CheckFirewall();
         ScheduleUpdateCheck(TimeSpan.FromSeconds(10));
-        // Re-check after the user returns, e.g. from network settings.
-        Activated += (_, _) =>
-        {
-            if (firewallStatus != FirewallStatus.Allowed && firewallChecksRunning == 0)
-            {
-                CheckFirewall();
-            }
-        };
         return true;
     }
 
-    private async void CheckFirewall()
+    private void Window_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        try
+        if (NavRail.Visibility == Visibility.Visible)
         {
-            await RefreshFirewallStatus();
-        }
-        catch (Exception e)
-        {
-            App.LogError("firewall", e);
+            Dispatcher.BeginInvoke(() => UpdateNavIndicator(animate: false), DispatcherPriority.Loaded);
         }
     }
 
-    // A check asked for while another is under way reads the rules again, and
-    // the one started last has the last word.
-    private async Task RefreshFirewallStatus()
+    private async void Window_Activated(object? sender, EventArgs e)
     {
-        if (Environment.ProcessPath is not string program)
+        if (currentPage == NavPage.Diagnostics)
+        {
+            await DiagnosticsPageView.OnHostActivatedAsync();
+        }
+        if (!connected && diagnosticsChecksRunning == 0)
+        {
+            CheckDiagnostics();
+        }
+    }
+
+    private void PushBlockedDevices()
+    {
+        if (videoHost != null || hwnd != 0)
+        {
+            Native.SetBlockedDevices(deviceStore.BuildNativeBlockListPayload());
+        }
+    }
+
+    private void OnDeviceRecordUpdated(DeviceRecord device)
+    {
+        if (connected && !string.IsNullOrEmpty(currentDeviceKey) &&
+            string.Equals(device.DeviceKey, currentDeviceKey, StringComparison.OrdinalIgnoreCase))
+        {
+            if (device.Blocked)
+            {
+                EndSession();
+                return;
+            }
+            if (device.UseCustomVideoAdjustments)
+            {
+                LoadVideoAdjustmentsIntoControls(device.FlipH, device.FlipV, device.Brightness, device.Contrast, device.Saturation);
+            }
+            else
+            {
+                LoadVideoAdjustmentsIntoControls(settings.VideoFlipH, settings.VideoFlipV,
+                    settings.VideoBrightness, settings.VideoContrast, settings.VideoSaturation);
+            }
+            PushVideoAdjustmentsFromControls();
+            RefreshControls();
+        }
+        UpdateHome();
+    }
+
+    private void NavigateTo(NavPage page)
+    {
+        if (page == NavPage.Video && !HasActiveMedia)
+        {
+            page = NavPage.Home;
+        }
+        if (currentPage == page)
         {
             return;
         }
-        int id = ++firewallCheckId;
-        FirewallStatus status;
-        firewallChecksRunning++;
+        if (currentPage == NavPage.Shortcuts)
+        {
+            ShortcutsPageView.CancelCapture();
+        }
+        if (currentPage == NavPage.Settings)
+        {
+            SettingsPageView.OnLeavingPage();
+        }
+        if (currentPage == NavPage.Stats)
+        {
+            StatsPageView.SetActive(false);
+        }
+
+        currentPage = page;
+        if (page == NavPage.Diagnostics)
+        {
+            DiagnosticsPageView.ApplySnapshot(diagnostics);
+        }
+        else if (page == NavPage.Settings)
+        {
+            SettingsPageView.SyncFromSettings();
+            RefreshUpdateStatus();
+        }
+        else if (page == NavPage.History)
+        {
+            HistoryPageView.Refresh(currentDeviceKey);
+        }
+
+        SyncNavRadioSelection();
+        UpdateView();
+        UpdateNavIndicator(animate: true);
+        AnimateNavIconForPage(page);
+        AnimateActivePageEntrance(page);
+        StatsPageView.SetActive(page == NavPage.Stats);
+        UpdateLoopAnimations();
+    }
+
+    private void AnimateNavIconForPage(NavPage page)
+    {
+        switch (page)
+        {
+            case NavPage.Home:
+                UiAnimations.PopIcon(NavHomeIcon);
+                break;
+            case NavPage.Diagnostics:
+                UiAnimations.PopIcon(NavDiagnosticsIcon);
+                break;
+            case NavPage.History:
+                UiAnimations.SweepIcon(NavHistoryIcon);
+                break;
+            case NavPage.Shortcuts:
+                UiAnimations.PopIcon(NavShortcutsIcon);
+                break;
+            case NavPage.Stats:
+                UiAnimations.PopIcon(NavStatsIcon);
+                break;
+            case NavPage.Settings:
+                UiAnimations.SpinIcon(NavSettingsIcon, 90, 280);
+                break;
+        }
+    }
+
+    private void AnimateActivePageEntrance(NavPage page)
+    {
+        UIElement? target = page switch
+        {
+            NavPage.Home => HomePageView,
+            NavPage.Diagnostics => DiagnosticsPageView,
+            NavPage.History => HistoryPageView,
+            NavPage.Shortcuts => ShortcutsPageView,
+            NavPage.Stats => StatsPageView,
+            NavPage.Settings => SettingsPageView,
+            _ => null,
+        };
+        if (target != null)
+        {
+            UiAnimations.AnimateSlideFadeIn(target, fromY: 8, ms: 185);
+            if (page == NavPage.Home)
+            {
+                HomePageView.PlayEntranceAnimation();
+            }
+        }
+    }
+
+    private void NavSettings_MouseEnter(object sender, MouseEventArgs e)
+    {
+        UiAnimations.SpinIcon(NavSettingsIcon, 60, 260);
+    }
+
+    private void SyncNavRadioSelection()
+    {
+        NavHome.IsChecked = currentPage == NavPage.Home;
+        NavDiagnostics.IsChecked = currentPage == NavPage.Diagnostics;
+        NavHistory.IsChecked = currentPage == NavPage.History;
+        NavShortcuts.IsChecked = currentPage == NavPage.Shortcuts;
+        NavStats.IsChecked = currentPage == NavPage.Stats;
+        NavSettings.IsChecked = currentPage == NavPage.Settings;
+    }
+
+    private void UpdateNavIndicator(bool animate)
+    {
+        RadioButton? selected = currentPage switch
+        {
+            NavPage.Home => NavHome,
+            NavPage.Diagnostics => NavDiagnostics,
+            NavPage.History => NavHistory,
+            NavPage.Shortcuts => NavShortcuts,
+            NavPage.Stats => NavStats,
+            NavPage.Settings => NavSettings,
+            _ => null,
+        };
+        if (selected == null || !selected.IsLoaded || NavRail.Visibility != Visibility.Visible)
+        {
+            NavActiveIndicator.Visibility = Visibility.Collapsed;
+            return;
+        }
         try
         {
-            status = await Task.Run(() => Firewall.Check(program));
+            Point pt = selected.TranslatePoint(new Point(0, (selected.ActualHeight - NavActiveIndicator.Height) * 0.5), NavRailGrid);
+            NavActiveIndicator.Visibility = Visibility.Visible;
+            if (animate)
+            {
+                UiAnimations.AnimateIndicatorY(NavIndicatorTransform, pt.Y, 200);
+            }
+            else
+            {
+                NavIndicatorTransform.BeginAnimation(TranslateTransform.YProperty, null);
+                NavIndicatorTransform.Y = pt.Y;
+            }
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
+    private void ApplyNavRailLayout(bool animate = true)
+    {
+        bool showRail = !fullscreen && !pip;
+        NavRail.Visibility = showRail ? Visibility.Visible : Visibility.Collapsed;
+        bool expanded = showRail && !navCollapsedOverride && settings.NavExpanded;
+        double targetWidth = expanded ? NavExpandedWidth : NavCollapsedWidth;
+        if (animate)
+        {
+            UiAnimations.AnimateWidth(NavRail, targetWidth, 190);
+        }
+        else
+        {
+            NavRail.BeginAnimation(FrameworkElement.WidthProperty, null);
+            NavRail.Width = targetWidth;
+        }
+
+        TextBlock[] labels =
+        [
+            NavHomeLabel, NavDiagnosticsLabel, NavHistoryLabel,
+            NavShortcutsLabel, NavStatsLabel, NavSettingsLabel, NavReturnLabel,
+        ];
+        foreach (TextBlock lbl in labels)
+        {
+            if (expanded)
+            {
+                lbl.Visibility = Visibility.Visible;
+                if (animate)
+                {
+                    UiAnimations.AnimateOpacity(lbl, 1.0, 180);
+                }
+                else
+                {
+                    lbl.Opacity = 1.0;
+                }
+            }
+            else if (animate)
+            {
+                UiAnimations.AnimateOpacity(lbl, 0.0, 100, () =>
+                {
+                    if (navCollapsedOverride || !settings.NavExpanded)
+                    {
+                        lbl.Visibility = Visibility.Collapsed;
+                    }
+                });
+            }
+            else
+            {
+                lbl.Opacity = 0.0;
+                lbl.Visibility = Visibility.Collapsed;
+            }
+        }
+        Dispatcher.BeginInvoke(() => UpdateNavIndicator(animate: animate), DispatcherPriority.Loaded);
+    }
+
+    private void UpdateLoopAnimations()
+    {
+        bool allowed = IsVisible &&
+            WindowState != WindowState.Minimized &&
+            currentPage == NavPage.Home &&
+            !VideoShown &&
+            !streaming;
+        HomePageView.SetLoopAnimationsAllowed(allowed);
+    }
+
+    private void NavToggle_Click(object sender, RoutedEventArgs e)
+    {
+        if (currentPage == NavPage.Video && HasActiveMedia)
+        {
+            navCollapsedOverride = !navCollapsedOverride;
+        }
+        else
+        {
+            navCollapsedOverride = false;
+            settings.NavExpanded = !settings.NavExpanded;
+            ScheduleSave();
+        }
+        ApplyNavRailLayout(animate: true);
+    }
+
+    private void NavItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is RadioButton { Tag: string tag } && Enum.TryParse(tag, out NavPage page))
+        {
+            NavigateTo(page);
+        }
+    }
+
+    private void ReturnToVideo_Click(object sender, RoutedEventArgs e)
+    {
+        if (HasActiveMedia)
+        {
+            navCollapsedOverride = true;
+            NavigateTo(NavPage.Video);
+            ApplyNavRailLayout(animate: true);
+        }
+    }
+
+    private void OpenShortcutsPage_Click(object sender, RoutedEventArgs e) => NavigateTo(NavPage.Shortcuts);
+
+    private void SetReceptionPaused(bool paused)
+    {
+        if (receptionPaused == paused)
+        {
+            return;
+        }
+        receptionPaused = paused;
+        Native.SetPaused(paused ? 1 : 0);
+        UpdateTrayPauseMenu();
+        UpdateHome();
+    }
+
+    private void UpdateTrayPauseMenu()
+    {
+        trayPauseItem.Checked = receptionPaused;
+        trayPauseItem.Text = receptionPaused && connected
+            ? "接続受付を一時停止（切断後に適用）"
+            : "接続受付を一時停止";
+    }
+
+    private void OnSystemNetworkChanged(object? sender, EventArgs e)
+    {
+        if (quitting)
+        {
+            return;
+        }
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!quitting)
+            {
+                networkDebounceTimer.Stop();
+                networkDebounceTimer.Start();
+            }
+        });
+    }
+
+    private async void CheckDiagnostics()
+    {
+        try
+        {
+            await RefreshDiagnosticsAsync();
+        }
+        catch (Exception e)
+        {
+            App.LogError("diagnostics", e);
+        }
+    }
+
+    private async Task RefreshDiagnosticsAsync()
+    {
+        int id = ++diagnosticsCheckId;
+        diagnosticsChecksRunning++;
+        DiagnosticSnapshot snapshot;
+        try
+        {
+            snapshot = await EnvironmentDiagnostics.RunAsync(
+                Environment.ProcessPath, settings.IgnoredVpnAdapters);
         }
         finally
         {
-            firewallChecksRunning--;
+            diagnosticsChecksRunning--;
         }
-        if (id == firewallCheckId && !quitting)
+        if (id == diagnosticsCheckId && !quitting)
         {
-            firewallStatus = status;
+            diagnostics = snapshot;
+            DiagnosticsPageView.ApplySnapshot(snapshot);
             UpdateHome();
         }
     }
@@ -248,24 +736,27 @@ public partial class MainWindow : Window
             return;
         }
         quitting = true;
-        // Whatever fails during cleanup, the process must still exit; with
-        // every window closed it would otherwise keep running unseen.
         try
         {
+            HomePageView.SetLoopAnimationsAllowed(false);
+            SettingsPageView.OnLeavingPage();
+            StatsPageView.SetActive(false);
+            NetworkChange.NetworkAddressChanged -= OnSystemNetworkChanged;
+            NetworkChange.NetworkAvailabilityChanged -= OnSystemNetworkChanged;
             statsTimer.Stop();
             disconnectTimer.Stop();
             saveTimer.Stop();
+            networkDebounceTimer.Stop();
+            screenshotBannerTimer.Stop();
+            deviceAdjustSavedTimer.Stop();
             updateTimer.Stop();
             updateWork?.Cancel();
             pinWindow?.Close();
-            perfWindow?.Close();
-            // Nobody can act on a failed save any more; it is only logged.
             if (!settings.TrySave(out string error))
             {
                 App.LogError("settings", error);
             }
 
-            // Detach WPF from the video window before AirPlayCore destroys it.
             videoHost?.Dispose();
             streamHost?.Dispose();
             Native.Stop();
@@ -291,19 +782,24 @@ public partial class MainWindow : Window
         connectedName = deviceName;
         if (changed)
         {
-            // AirPlayCore resets the view on every connection change.
             rotation = 0;
             videoReady = false;
+            videoFrozen = false;
             senderPaused = false;
             sessionVideoSeen = false;
             lastDropTime = default;
+            audioProgress = null;
+            HomePageView.UpdateAudioProgress(null);
+            HomePageView.UpdateAudioLevel(0);
+            SyncFreezeUi();
+            ScreenshotBanner.Visibility = Visibility.Collapsed;
         }
         if (changed && connected)
         {
+            sessionAutoFullscreen = settings.AutoFullscreenOnConnect;
+            sessionQualityPreset = settings.QualityPreset;
             disconnectTimer.Stop();
             disconnectNotice = false;
-            // Track details and cover art can get here just ahead of this
-            // event. Anything older was not sent for this session.
             DateTime now = DateTime.UtcNow;
             if (now - trackInfoTime > EarlyDetailsWindow)
             {
@@ -318,34 +814,111 @@ public partial class MainWindow : Window
         }
         else if (changed)
         {
+            currentDeviceKey = null;
+            sessionAutoFullscreen = settings.AutoFullscreenOnConnect;
+            sessionQualityPreset = settings.QualityPreset;
+            Native.SetVideoFrozen(0, settings.FreezeMuteAudio ? 1 : 0);
+            LoadVideoAdjustmentsIntoControls(settings.VideoFlipH, settings.VideoFlipV,
+                settings.VideoBrightness, settings.VideoContrast, settings.VideoSaturation);
+            PushVideoAdjustmentsFromControls();
+
             SetPictureInPicture(false);
             SetCapturePrivacy(false);
-            perfWindow?.Close();
             trackInfoTime = default;
             coverArtTime = default;
             SetTrack("", "", "");
             ClearCoverArt();
-            // Mirroring can end because the device now streams the video.
             if (!streaming)
             {
                 LeaveSession();
+                navCollapsedOverride = false;
+                if (currentPage == NavPage.Video)
+                {
+                    NavigateTo(NavPage.Home);
+                }
             }
             disconnectNotice = true;
             disconnectTimer.Stop();
             disconnectTimer.Start();
+            CheckDiagnostics();
             QueueUpdatePrompt();
         }
+        HistoryPageView.Refresh(currentDeviceKey);
+        UpdateTrayPauseMenu();
+        ApplyNavRailLayout(animate: true);
         UpdateView();
+        UpdateLoopAnimations();
     }
 
-    // Puts the window and the volume back once nothing plays any more.
+    internal void OnDeviceInfoChanged(string deviceName, string deviceId, string model, string fingerprint, string remoteIp)
+    {
+        if (quitting || !connected)
+        {
+            return;
+        }
+        DeviceRecord record = deviceStore.RecordConnection(deviceName, deviceId, model, fingerprint, remoteIp);
+        currentDeviceKey = record.DeviceKey;
+
+        // ブロック済み端末が万一通過していた場合は即切断。
+        if (record.Blocked)
+        {
+            PushBlockedDevices();
+            EndSession();
+            return;
+        }
+
+        // 端末別設定を適用。
+        sessionAutoFullscreen = record.AutoFullscreen ?? settings.AutoFullscreenOnConnect;
+        sessionQualityPreset = record.QualityPreset ?? settings.QualityPreset;
+        updatingControls = true;
+        QualityCombo.SelectedIndex = Math.Clamp(sessionQualityPreset, 0, 2);
+        updatingControls = false;
+
+        if (record.InitialRotation is int initRot)
+        {
+            rotation = initRot;
+            Native.SetRotation(initRot);
+        }
+        if (record.InitialVolume is int initVol)
+        {
+            volume = Math.Clamp(initVol, 0, 100);
+            ShowVolume();
+        }
+        if (record.UseCustomVideoAdjustments)
+        {
+            LoadVideoAdjustmentsIntoControls(record.FlipH, record.FlipV,
+                record.Brightness, record.Contrast, record.Saturation);
+        }
+        else
+        {
+            LoadVideoAdjustmentsIntoControls(settings.VideoFlipH, settings.VideoFlipV,
+                settings.VideoBrightness, settings.VideoContrast, settings.VideoSaturation);
+        }
+        PushVideoAdjustmentsFromControls();
+        PushConfig();
+
+        HistoryPageView.Refresh(currentDeviceKey);
+        UpdateHome();
+    }
+
+    internal void OnAudioProgressChanged(uint start, uint curr, uint end)
+    {
+        if (quitting || !connected)
+        {
+            return;
+        }
+        AudioProgressState? parsed = AudioProgressHelper.TryParse(start, curr, end, lastStats.AudioStreamRate);
+        audioProgress = parsed;
+        audioProgressTime = DateTime.UtcNow;
+        HomePageView.UpdateAudioProgress(parsed);
+    }
+
     private void LeaveSession()
     {
         if (fullscreen)
         {
             ToggleFullscreen();
         }
-        // A session the user ended from this window leaves it open.
         bool endedHere = DateTime.UtcNow - sessionEndRequested < SessionEndGrace;
         sessionEndRequested = default;
         if (settings.HideToTrayOnDisconnect && !endedHere)
@@ -354,6 +927,9 @@ public partial class MainWindow : Window
         }
         RestorePreSessionSize();
         volume = StartVolume;
+        updatingControls = true;
+        QualityCombo.SelectedIndex = settings.QualityPreset;
+        updatingControls = false;
         ShowVolume();
         PushConfig();
     }
@@ -366,14 +942,14 @@ public partial class MainWindow : Window
         }
         if (playing)
         {
-            // These belong to the mirrored screen, which is about to be covered.
             SetPictureInPicture(false);
-            perfWindow?.Close();
             streaming = true;
             disconnectTimer.Stop();
             disconnectNotice = false;
             InterruptUpdatePrompt();
             ShowFromTray();
+            navCollapsedOverride = true;
+            NavigateTo(NavPage.Video);
             if (settings.AutoFullscreenOnConnect && !fullscreen)
             {
                 ToggleFullscreen();
@@ -385,17 +961,19 @@ public partial class MainWindow : Window
             if (!connected)
             {
                 LeaveSession();
+                navCollapsedOverride = false;
+                if (currentPage == NavPage.Video)
+                {
+                    NavigateTo(NavPage.Home);
+                }
                 QueueUpdatePrompt();
             }
         }
+        ApplyNavRailLayout(animate: true);
         UpdateView();
+        UpdateLoopAnimations();
     }
 
-    // The device stopped sending video but stays connected, for example while
-    // it is locked or after mirroring ended with audio still playing. The
-    // session goes on as it is: window, fullscreen, picture in picture and
-    // volume are left alone. A resume needs nothing here; the first frame
-    // after it brings the video back in OnVideoSizeChanged.
     internal void OnSenderPausedChanged(bool paused)
     {
         if (quitting || !connected || !paused || senderPaused)
@@ -404,19 +982,20 @@ public partial class MainWindow : Window
         }
         senderPaused = true;
         videoReady = false;
+        if (currentPage == NavPage.Video)
+        {
+            NavigateTo(NavPage.Home);
+        }
         UpdateView();
+        UpdateLoopAnimations();
     }
 
-    // Called once the first frame of a session, of a new video size, or after
-    // a pause is on screen. Until then the home screen shows what the device
-    // is doing, so the video, window size and controls all appear in one step.
     internal void OnVideoSizeChanged(int width, int height)
     {
         if (quitting || !connected)
         {
             return;
         }
-        // What a session does once, it does not repeat after a pause.
         bool firstFrame = !sessionVideoSeen;
         bool sizeChanged = width != videoWidth || height != videoHeight;
         videoWidth = width;
@@ -429,7 +1008,14 @@ public partial class MainWindow : Window
         {
             return;
         }
-        if (firstFrame && settings.AutoFullscreenOnConnect && !fullscreen)
+        if (firstFrame)
+        {
+            navCollapsedOverride = true;
+            currentPage = NavPage.Video;
+            SyncNavRadioSelection();
+            ApplyNavRailLayout(animate: true);
+        }
+        if (firstFrame && sessionAutoFullscreen && !fullscreen)
         {
             ToggleFullscreen();
         }
@@ -440,11 +1026,12 @@ public partial class MainWindow : Window
                 ResizePipToAspect();
             }
         }
-        else if ((firstFrame || sizeChanged) && !fullscreen && !settings.ScreenCastEnabled)
+        else if ((firstFrame || sizeChanged) && !fullscreen && !settings.ScreenCastEnabled && currentPage == NavPage.Video)
         {
             FitWindowToVideo();
         }
         UpdateView();
+        UpdateLoopAnimations();
     }
 
     internal void OnTrackInfoChanged(string title, string artist, string album)
@@ -457,8 +1044,6 @@ public partial class MainWindow : Window
         SetTrack(title, artist, album);
     }
 
-    // The image comes from the sender. It is decoded on a pool thread, one at
-    // a time; a newer one replaces whatever is still waiting.
     internal async void OnCoverArtChanged(byte[] image)
     {
         if (quitting)
@@ -479,10 +1064,9 @@ public partial class MainWindow : Window
                 queuedCoverArt = null;
                 int version = coverArtVersion;
                 BitmapSource? cover = await Task.Run(() => DecodeCoverArt(next));
-                // Not if the track or session it was sent for is gone by now.
                 if (version == coverArtVersion && !quitting)
                 {
-                    CoverImage.Source = cover;
+                    HomePageView.SetCoverImage(cover);
                 }
             }
         }
@@ -503,44 +1087,42 @@ public partial class MainWindow : Window
             BitmapImage bitmap = new();
             bitmap.BeginInit();
             bitmap.CacheOption = BitmapCacheOption.OnLoad;
-            bitmap.DecodePixelWidth = 176;
+            bitmap.DecodePixelWidth = 320;
             bitmap.StreamSource = new MemoryStream(image);
             bitmap.EndInit();
-            // Frozen, it can be handed to the UI thread.
             bitmap.Freeze();
             return bitmap;
         }
         catch (Exception)
         {
-            // Whatever is wrong with the sender's image, there is just no cover.
             return null;
         }
     }
 
     private void SetTrack(string title, string artist, string album)
     {
-        // A new track drops the previous cover. Senders send the new cover just
-        // before or just after the track details, so a cover that arrived a
-        // moment ago already belongs to this track.
-        if ((title != trackTitle || artist != trackArtist || album != trackAlbum) &&
-            DateTime.UtcNow - coverArtTime > CoverArtTrackWindow)
+        bool trackChanged = title != trackTitle || artist != trackArtist || album != trackAlbum;
+        if (trackChanged)
         {
-            ClearCoverArt();
+            audioProgress = null;
+            HomePageView.UpdateAudioProgress(null);
+            if (DateTime.UtcNow - coverArtTime > CoverArtTrackWindow)
+            {
+                ClearCoverArt();
+            }
         }
         trackTitle = title;
         trackArtist = artist;
         trackAlbum = album;
-        TrackTitleText.Text = title.Length > 0 ? title : "Unknown track";
-        TrackDetailText.Text = string.Join(" · ", new[] { artist, album }.Where(s => s.Length > 0));
-        TrackDetailText.Visibility = TrackDetailText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        string displayTitle = title.Length > 0 ? title : "不明なトラック";
+        HomePageView.SetTrack(displayTitle, artist, album);
     }
 
-    // Also drops a cover that is waiting to be decoded or being decoded.
     private void ClearCoverArt()
     {
         coverArtVersion++;
         queuedCoverArt = null;
-        CoverImage.Source = null;
+        HomePageView.SetCoverImage(null);
     }
 
     internal void OnPinRequest(int generation, string remoteAddress, string pin)
@@ -573,87 +1155,168 @@ public partial class MainWindow : Window
         }
     }
 
-    // Shortcuts act when the key goes down, so a combination does not depend
-    // on which key is let go first. An Esc that closed a drop-down has been
-    // handled and never gets here; one that closed a dialog went to the dialog.
-    internal void HandleKeyDown(KeyEventArgs e)
+    private static bool IsTextInputFocused()
     {
-        if (e.IsRepeat)
+        return Keyboard.FocusedElement switch
         {
-            return;
-        }
-        Key key = e.Key == Key.System ? e.SystemKey : e.Key;
-        ModifierKeys modifiers = Keyboard.Modifiers;
-        HandleShortcut(KeyInterop.VirtualKeyFromKey(key),
-            (modifiers & ModifierKeys.Control) != 0,
-            (modifiers & ModifierKeys.Shift) != 0,
-            (modifiers & (ModifierKeys.Alt | ModifierKeys.Windows)) != 0);
+            TextBoxBase => true,
+            PasswordBox => true,
+            ComboBox { IsEditable: true } => true,
+            _ => false,
+        };
     }
 
-    internal void HandleShortcut(int virtualKey, bool ctrl, bool shift, bool alt)
+    private void SyncSidebarKeyBadges()
+    {
+        SetBadge(FreezeKeyBadge, FreezeKeyText, shortcutManager.Catalog.Get(ShortcutActionId.ToggleFreeze));
+        SetBadge(RotateKeyBadge, RotateKeyText, shortcutManager.Catalog.Get(ShortcutActionId.Rotate));
+        SetBadge(ResetViewKeyBadge, ResetViewKeyText, shortcutManager.Catalog.Get(ShortcutActionId.ResetView));
+        SetBadge(FitVideoKeyBadge, FitVideoKeyText, shortcutManager.Catalog.Get(ShortcutActionId.FitVideo));
+        SetBadge(PipKeyBadge, PipKeyText, shortcutManager.Catalog.Get(ShortcutActionId.TogglePip));
+        SetBadge(FullscreenKeyBadge, FullscreenKeyText, shortcutManager.Catalog.Get(ShortcutActionId.ToggleFullscreen));
+        SetBadge(AlwaysOnTopKeyBadge, AlwaysOnTopKeyText, shortcutManager.Catalog.Get(ShortcutActionId.ToggleAlwaysOnTop));
+        SetBadge(PrivacyKeyBadge, PrivacyKeyText, shortcutManager.Catalog.Get(ShortcutActionId.TogglePrivacy));
+        SetBadge(ScreenshotKeyBadge, ScreenshotKeyText, shortcutManager.Catalog.Get(ShortcutActionId.SaveScreenshot));
+        SetBadge(DisconnectKeyBadge, DisconnectKeyText, shortcutManager.Catalog.Get(ShortcutActionId.Disconnect));
+        SetBadge(FlipHKeyBadge, FlipHKeyText, shortcutManager.Catalog.Get(ShortcutActionId.ToggleFlipH));
+
+        ShortcutChord statsChord = shortcutManager.Catalog.Get(ShortcutActionId.ToggleStats);
+        NavStats.ToolTip = statsChord.IsEmpty ? "統計" : $"統計 ({statsChord.FormatDisplay()})";
+    }
+
+    private static void SetBadge(Border badge, TextBlock text, ShortcutChord chord)
+    {
+        if (chord.IsEmpty)
+        {
+            badge.Visibility = Visibility.Collapsed;
+            text.Text = "";
+        }
+        else
+        {
+            text.Text = chord.FormatDisplay();
+            badge.Visibility = Visibility.Visible;
+        }
+    }
+
+    internal bool HandleShortcut(int virtualKey, bool ctrl, bool shift, bool alt)
     {
         if (quitting)
         {
-            return;
+            return false;
         }
-        bool command = ctrl || alt;
-        bool plain = !command && !shift;
-        switch (virtualKey)
+        if (virtualKey == VkEscape && !ctrl && !alt && fullscreen)
         {
-            case VkEscape:
-                if (!command && fullscreen)
+            ToggleFullscreen();
+            return true;
+        }
+        if (!shortcutManager.Catalog.TryMatch(virtualKey, ctrl, shift, alt, out ShortcutActionId action))
+        {
+            return false;
+        }
+
+        switch (action)
+        {
+            case ShortcutActionId.ToggleSidebar:
+                if (VideoShown && currentPage == NavPage.Video && !pip)
                 {
-                    ToggleFullscreen();
+                    SetShowControls(!ControlsWanted);
+                    return true;
                 }
-                break;
-            case 'F':
-                if (plain)
-                {
-                    ToggleFullscreen();
-                }
-                break;
-            case VkF1:
-                if (connected && !pip)
-                {
-                    TogglePerfWindow();
-                }
-                break;
-            // The keys below act on the video, so they wait for it. What is
-            // already on can still be turned off while the device has paused.
-            case 'P':
-                if (plain && (pip || VideoShown))
+                return false;
+            case ShortcutActionId.ToggleFullscreen:
+                ToggleFullscreen();
+                return true;
+            case ShortcutActionId.TogglePip:
+                if (pip || VideoShown)
                 {
                     SetPictureInPicture(!pip);
+                    return true;
                 }
-                break;
-            case 'H':
-                if (ctrl && shift)
+                return false;
+            case ShortcutActionId.ToggleAlwaysOnTop:
+                settings.AlwaysOnTop = !settings.AlwaysOnTop;
+                Topmost = pip || settings.AlwaysOnTop;
+                AlwaysOnTopToggle.IsChecked = settings.AlwaysOnTop;
+                ScheduleSave();
+                return true;
+            case ShortcutActionId.FitVideo:
+                if (VideoShown)
                 {
-                    if (capturePrivacy || VideoShown)
-                    {
-                        SetCapturePrivacy(!capturePrivacy);
-                    }
+                    FitWindowToVideoExact();
+                    return true;
                 }
-                else if (plain && VideoShown && !pip)
+                return false;
+            case ShortcutActionId.Rotate:
+                if (VideoShown)
                 {
-                    // H leaves diagnostics for the controls, then toggles the controls.
-                    if (perfWindow != null)
+                    Rotate();
+                    return true;
+                }
+                return false;
+            case ShortcutActionId.ResetView:
+                if (VideoShown)
+                {
+                    Native.ResetView();
+                    rotation = 0;
+                    return true;
+                }
+                return false;
+            case ShortcutActionId.ToggleFreeze:
+                if (VideoShown)
+                {
+                    videoFrozen = !videoFrozen;
+                    Native.SetVideoFrozen(videoFrozen ? 1 : 0, settings.FreezeMuteAudio ? 1 : 0);
+                    SyncFreezeUi();
+                    return true;
+                }
+                return false;
+            case ShortcutActionId.ToggleFlipH:
+                if (VideoShown)
+                {
+                    FlipHToggle.IsChecked = FlipHToggle.IsChecked != true;
+                    PushVideoAdjustmentsFromControls();
+                    SaveGlobalAdjustmentsIfNoDeviceOverride();
+                    return true;
+                }
+                return false;
+            case ShortcutActionId.TogglePrivacy:
+                if (capturePrivacy || VideoShown)
+                {
+                    SetCapturePrivacy(!capturePrivacy);
+                    return true;
+                }
+                return false;
+            case ShortcutActionId.SaveScreenshot:
+                if (VideoShown)
+                {
+                    _ = SaveScreenshotAsync();
+                    return true;
+                }
+                return false;
+            case ShortcutActionId.Disconnect:
+                if (connected || streaming)
+                {
+                    RequestDisconnect(fromWindowClose: false);
+                    return true;
+                }
+                return false;
+            case ShortcutActionId.ToggleStats:
+                if (!pip)
+                {
+                    if (currentPage == NavPage.Stats)
                     {
-                        perfWindow.Close();
-                        SetShowControls(true);
+                        NavigateTo(HasActiveMedia ? NavPage.Video : pageBeforeStats);
                     }
                     else
                     {
-                        SetShowControls(!ControlsWanted);
+                        pageBeforeStats = currentPage;
+                        NavigateTo(NavPage.Stats);
                     }
+                    return true;
                 }
-                break;
-            case 'R':
-                if (plain && VideoShown)
-                {
-                    Rotate();
-                }
-                break;
+                return false;
+            default:
+                return false;
         }
     }
 
@@ -671,8 +1334,6 @@ public partial class MainWindow : Window
         {
             SaveWindowState();
             fullscreen = true;
-            // A borderless window only covers the taskbar when it is maximized
-            // after the style change.
             WindowState = WindowState.Normal;
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.NoResize;
@@ -683,12 +1344,14 @@ public partial class MainWindow : Window
             fullscreen = false;
             RestoreWindowState();
         }
+        ApplyNavRailLayout(animate: false);
         UpdateView();
     }
 
-    // Applies changed settings to the receiver and schedules them to be saved.
     internal void ApplySettings()
     {
+        Topmost = pip || settings.AlwaysOnTop;
+        AlwaysOnTopToggle.IsChecked = settings.AlwaysOnTop;
         PushConfig();
         UpdateCaptureExclusion();
         ScheduleSave();
@@ -697,7 +1360,13 @@ public partial class MainWindow : Window
 
     private unsafe void PushConfig()
     {
+        int savedQuality = settings.QualityPreset;
+        if (connected)
+        {
+            settings.QualityPreset = sessionQualityPreset;
+        }
         ApConfig config = settings.ToConfig(hostName, volume);
+        settings.QualityPreset = savedQuality;
         Native.SetConfig(&config);
     }
 
@@ -713,41 +1382,78 @@ public partial class MainWindow : Window
         {
             return;
         }
-        // Once is enough: later changes would fail for the same reason.
         saveFailureReported = true;
         MessageBox.Show(this,
-            $"Settings could not be saved, so changes last until {App.ProductName} closes.\n\n{error}",
-            App.ProductName, MessageBoxButton.OK, MessageBoxImage.Warning);
+            $"設定を保存できなかったため、変更は {AppBranding.AppName} を閉じるまでのみ有効です。\n\n{error}",
+            AppBranding.AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
-    // The app icon in the size the notification area shows, instead of a
-    // larger one scaled down.
     private static Drawing.Icon? LoadTrayIcon()
     {
-        if (Environment.ProcessPath is not string path)
+        if (Environment.ProcessPath is string path)
         {
-            return null;
+            try
+            {
+                return Drawing.Icon.ExtractIcon(path, 0, Forms.SystemInformation.SmallIconSize.Width);
+            }
+            catch (Exception)
+            {
+            }
         }
         try
         {
-            return Drawing.Icon.ExtractIcon(path, 0, Forms.SystemInformation.SmallIconSize.Width);
+            var streamInfo = Application.GetResourceStream(new Uri("pack://application:,,,/iCasting.ico"));
+            if (streamInfo != null)
+            {
+                using Stream stream = streamInfo.Stream;
+                return new Drawing.Icon(stream);
+            }
         }
         catch (Exception)
         {
-            // An icon is not worth failing over; Windows' stock one is used.
-            return null;
         }
+        return null;
+    }
+
+    private void OpenSetupWizard()
+    {
+        SetupWindow setup = new(diagnostics, settings, hostName, isStartupFlow: false, onSettingsChanged: () =>
+        {
+            SettingsPageView.SyncFromSettings();
+            ApplySettings();
+        })
+        {
+            Owner = this,
+        };
+        setup.ShowDialog();
+        diagnostics = setup.LatestSnapshot;
+        DiagnosticsPageView.ApplySnapshot(diagnostics);
+        SettingsPageView.SyncFromSettings();
+        ApplySettings();
+        UpdateHome();
     }
 
     private Forms.NotifyIcon CreateTray()
     {
-        trayMenu.Items.Add("Open", null, (_, _) => ShowFromTray());
-        trayMenu.Items.Add("Quit", null, (_, _) => Dispatcher.BeginInvoke(() => Quit()));
+        trayMenu.Items.Add("ウィンドウを開く", null, (_, _) => ShowFromTray());
+        trayMenu.Items.Add(trayPauseItem);
+        trayMenu.Items.Add("環境チェック", null, (_, _) => Dispatcher.BeginInvoke(() =>
+        {
+            ShowFromTray();
+            NavigateTo(NavPage.Diagnostics);
+        }));
+        trayMenu.Items.Add("設定", null, (_, _) => Dispatcher.BeginInvoke(() =>
+        {
+            ShowFromTray();
+            NavigateTo(NavPage.Settings);
+        }));
+        trayMenu.Items.Add(new Forms.ToolStripSeparator());
+        trayMenu.Items.Add("終了", null, (_, _) => Dispatcher.BeginInvoke(() => Quit()));
 
         Forms.NotifyIcon notifyIcon = new()
         {
             Icon = trayIcon ?? Drawing.SystemIcons.Application,
-            Text = App.ProductName,
+            Text = AppBranding.AppName,
             ContextMenuStrip = trayMenu,
             Visible = true,
         };
@@ -772,12 +1478,10 @@ public partial class MainWindow : Window
         {
             Win32.ShowWindow(hwnd, Win32.SwRestore);
         }
-        // Activate() alone can lose to the Windows foreground lock while another
-        // app is in front; a brief topmost cycle lifts the window first.
         if (!Topmost)
         {
             Topmost = true;
-            Topmost = false;
+            Topmost = pip || settings.AlwaysOnTop;
         }
         Activate();
     }
@@ -785,11 +1489,10 @@ public partial class MainWindow : Window
     private void OnShownOrHidden()
     {
         UpdateStatsTimer();
+        UpdateLoopAnimations();
         QueueUpdatePrompt();
     }
 
-    // The statistics only feed what is on screen, so they are not read while
-    // the window is hidden or minimized.
     private void UpdateStatsTimer()
     {
         bool watch = videoHost != null && !quitting && IsVisible && WindowState != WindowState.Minimized;
@@ -810,38 +1513,48 @@ public partial class MainWindow : Window
 
     private void UpdateView(bool animatePanel = false)
     {
-        bool showVideo = VideoShown;
+        bool showVideoSurface = HasActiveMedia && currentPage == NavPage.Video;
+        bool showMirrorVideo = VideoShown && currentPage == NavPage.Video;
+        bool showStreamVideo = streaming && currentPage == NavPage.Video;
+
+        VideoArea.Visibility = showVideoSurface ? Visibility.Visible : Visibility.Collapsed;
         if (videoHost != null)
         {
-            videoHost.Visibility = showVideo ? Visibility.Visible : Visibility.Collapsed;
+            videoHost.Visibility = showMirrorVideo ? Visibility.Visible : Visibility.Collapsed;
         }
         if (streamHost != null)
         {
-            streamHost.Visibility = streaming ? Visibility.Visible : Visibility.Collapsed;
+            streamHost.Visibility = showStreamVideo ? Visibility.Visible : Visibility.Collapsed;
         }
-        StreamBar.Visibility = streaming && !fullscreen ? Visibility.Visible : Visibility.Collapsed;
-        bool showHome = !showVideo && !streaming;
-        if (showHome && HomePanel.Visibility != Visibility.Visible)
+        StreamBar.Visibility = showStreamVideo && !fullscreen ? Visibility.Visible : Visibility.Collapsed;
+
+        PagesHost.Visibility = showVideoSurface ? Visibility.Collapsed : Visibility.Visible;
+        ActiveSessionBanner.Visibility = HasActiveMedia && currentPage != NavPage.Video
+            ? Visibility.Visible : Visibility.Collapsed;
+        if (ActiveSessionBanner.Visibility == Visibility.Visible)
         {
-            HomePanel.Visibility = Visibility.Visible;
-            HomePanel.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, FadeDuration));
+            string display = DisplayConnectedName;
+            string label = display.Length > 0 ? $"「{display}」" : "AirPlay";
+            ActiveSessionBannerText.Text = $"{label} のミラーリングを継続中（ページ切替中も通信は維持されます）";
         }
-        else if (!showHome)
-        {
-            HomePanel.Visibility = Visibility.Collapsed;
-        }
-        SetControlsPanel(showVideo && ControlsWanted && !pip, animatePanel);
-        // The open button cannot float over the native video, so it gets its own
-        // strip; fullscreen stays clean and uses H instead.
-        ShowControlsStrip.Visibility = showVideo && !ControlsWanted && !pip && !fullscreen
+        ReturnToVideoNavButton.Visibility = HasActiveMedia && currentPage != NavPage.Video && !fullscreen && !pip
+            ? Visibility.Visible : Visibility.Collapsed;
+
+        HomePageView.Visibility = currentPage == NavPage.Home ? Visibility.Visible : Visibility.Collapsed;
+        DiagnosticsPageView.Visibility = currentPage == NavPage.Diagnostics ? Visibility.Visible : Visibility.Collapsed;
+        HistoryPageView.Visibility = currentPage == NavPage.History ? Visibility.Visible : Visibility.Collapsed;
+        ShortcutsPageView.Visibility = currentPage == NavPage.Shortcuts ? Visibility.Visible : Visibility.Collapsed;
+        StatsPageView.Visibility = currentPage == NavPage.Stats ? Visibility.Visible : Visibility.Collapsed;
+        SettingsPageView.Visibility = currentPage == NavPage.Settings ? Visibility.Visible : Visibility.Collapsed;
+
+        SetControlsPanel(showMirrorVideo && ControlsWanted && !pip, animatePanel);
+        ShowControlsStrip.Visibility = showMirrorVideo && !ControlsWanted && !pip && !fullscreen
             ? Visibility.Visible : Visibility.Collapsed;
         PipBar.Visibility = pip ? Visibility.Visible : Visibility.Collapsed;
         UpdateHome();
         RefreshControls();
     }
 
-    // Slides the controls panel in or out. Its content keeps a fixed width and
-    // is clipped, so nothing reflows while the panel moves.
     private void SetControlsPanel(bool show, bool animate)
     {
         if (show == controlsPanelShown)
@@ -849,9 +1562,10 @@ public partial class MainWindow : Window
             return;
         }
         controlsPanelShown = show;
-        if (!animate)
+        if (!animate || !UiAnimations.Enabled)
         {
             ControlsPanel.BeginAnimation(WidthProperty, null);
+            ControlsPanel.Width = PanelWidth;
             ControlsPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             return;
         }
@@ -881,97 +1595,51 @@ public partial class MainWindow : Window
     private void UpdateHome()
     {
         bool running = serverState == Native.ServerRunning;
-        // Registering with Bonjour normally takes well under a second; only a
-        // hung service keeps it starting longer.
-        bool starting = serverState == Native.ServerStarting &&
+        bool isPaused = receptionPaused || serverState == Native.ServerPaused;
+        bool starting = !isPaused && serverState == Native.ServerStarting &&
             DateTime.UtcNow - serverStartingSince < ServerStartGrace;
-        bool unavailable = !running && !starting;
-        // A receiver that stays in "starting" is waiting for Bonjour.
+        bool unavailable = !running && !starting && !isPaused;
         int error = serverState == Native.ServerStarting ? Native.ServerErrorBonjour : lastStats.ServerError;
+        string receiverName = settings.ReceiverName(hostName);
 
-        // Music sent to the receiver arrives without any video.
-        bool audioOnly = connected && lastStats.AudioStreamRate > 0;
-        if (audioOnly)
+        HomePageView.UpdateState(
+            receiverName,
+            diagnostics,
+            settings,
+            lastStats,
+            serverState,
+            starting,
+            unavailable,
+            error,
+            connected,
+            DisplayConnectedName,
+            senderPaused,
+            disconnectNotice,
+            receptionPaused,
+            volume,
+            deviceStore.GetAllSortedByRecent(),
+            dismissedBannerKey,
+            out currentBannerKey);
+
+        if (unavailable && error == Native.ServerErrorBonjour)
         {
-            HomeTitle.Text = connectedName.Length > 0 ? $"Playing audio from {connectedName}" : "Playing audio";
-            HomeDetail.Text = "Start Screen Mirroring on the device to show its screen.";
-            AudioVolumeText.Text = $"{volume}%";
-            RemoteControls.Visibility = lastStats.RemoteControl != 0 ? Visibility.Visible : Visibility.Collapsed;
-            SenderVolumeText.Text = $"Volume on {(connectedName.Length > 0 ? connectedName : "the device")}"
-                + $"  {Percent(lastStats.SenderVolume)}%";
+            NavDiagnosticsDot.SetResourceReference(Shape.FillProperty, "SystemFillColorCriticalBrush");
+            NavDiagnosticsDot.Visibility = Visibility.Visible;
         }
-        else if (connected && senderPaused)
+        else if (diagnostics.HasUrgentIssue)
         {
-            HomeTitle.Text = connectedName.Length > 0 ? $"{connectedName} paused mirroring" : "Mirroring paused";
-            HomeDetail.Text = "The video comes back on its own when the device resumes, for example after it is unlocked.";
+            NavDiagnosticsDot.SetResourceReference(Shape.FillProperty, "SystemFillColorCautionBrush");
+            NavDiagnosticsDot.Visibility = Visibility.Visible;
         }
-        else if (connected)
+        else if (diagnostics.IsPublicInfoOnly)
         {
-            HomeTitle.Text = connectedName.Length > 0 ? $"Connecting to {connectedName}" : "Connecting";
-            HomeDetail.Text = "Waiting for the first video frame.";
-        }
-        else if (disconnectNotice)
-        {
-            HomeTitle.Text = connectedName.Length > 0 ? $"{connectedName} disconnected" : "Stream disconnected";
-            HomeDetail.Text = "Waiting for another device";
-        }
-        else if (running)
-        {
-            HomeTitle.Text = "Waiting for a device";
-            HomeDetail.Text = "Open Screen Mirroring on your Apple device and choose the receiver below.";
-        }
-        else if (starting)
-        {
-            HomeTitle.Text = "Starting receiver";
-            HomeDetail.Text = "Registering with Bonjour.";
+            NavDiagnosticsDot.SetResourceReference(Shape.FillProperty, "AccentFillColorDefaultBrush");
+            NavDiagnosticsDot.Visibility = Visibility.Visible;
         }
         else
         {
-            HomeTitle.Text = "Receiver unavailable";
-            HomeDetail.Text = error switch
-            {
-                Native.ServerErrorBonjour =>
-                    "Bonjour is not responding. Restart it to make the receiver available again.",
-                Native.ServerErrorPortInUse =>
-                    "Another app is using the AirPlay ports (5001 and 7001). The receiver starts on its own once that app is closed.",
-                _ => "The receiver could not start. It keeps trying on its own.",
-            };
+            NavDiagnosticsDot.Visibility = Visibility.Collapsed;
         }
-        AudioCard.Visibility = audioOnly ? Visibility.Visible : Visibility.Collapsed;
-        RestartBonjourButton.Visibility =
-            unavailable && error == Native.ServerErrorBonjour && !disconnectNotice && !connected
-            ? Visibility.Visible : Visibility.Collapsed;
-
-        bool firewallProblem = firewallStatus is FirewallStatus.Blocked or FirewallStatus.BlockedByRule
-            or FirewallStatus.PublicNetwork;
-        FirewallCard.Visibility = firewallProblem && !connected ? Visibility.Visible : Visibility.Collapsed;
-        switch (firewallStatus)
-        {
-            case FirewallStatus.PublicNetwork:
-                FirewallTitle.Text = "This network is set to Public";
-                FirewallDetail.Text = "Windows Firewall blocks devices on public networks. Set this network to Private if you trust it.";
-                FirewallButton.Content = "Network settings";
-                break;
-            case FirewallStatus.BlockedByRule:
-                FirewallTitle.Text = "A Windows Firewall rule blocks the receiver";
-                FirewallDetail.Text = "Devices can see this PC but cannot connect. Remove the inbound rules that block AirPlayServer.exe.";
-                FirewallButton.Content = "Firewall rules";
-                break;
-            default:
-                FirewallTitle.Text = "Windows Firewall is blocking the receiver";
-                FirewallDetail.Text = "Devices can see this PC but cannot connect.";
-                FirewallButton.Content = "Allow";
-                break;
-        }
-
-        ReceiverNameText.Text = settings.ReceiverName(hostName);
-        StatusText.Text = connected ? "Connected"
-            : running ? "Ready"
-            : starting ? "Starting"
-            : serverState == Native.ServerStarting ? "Waiting for Bonjour" : "Offline";
-        StatusDot.SetResourceReference(Shape.FillProperty,
-            connected || running ? "SystemFillColorSuccessBrush"
-            : starting ? "SystemFillColorCautionBrush" : "SystemFillColorCriticalBrush");
     }
 
     private void RefreshStats()
@@ -983,9 +1651,6 @@ public partial class MainWindow : Window
         }
         droppedFrames = lastStats.DroppedFrames;
 
-        // Until the receiver has reported for the first time the snapshot is
-        // blank, which reads as offline for no reason. For the first moments
-        // that still counts as starting.
         receiverReported |= lastStats.ServerState != Native.ServerOffline ||
             lastStats.ServerError != Native.ServerErrorNone ||
             DateTime.UtcNow - serverStartingSince >= ServerStartGrace;
@@ -1001,10 +1666,22 @@ public partial class MainWindow : Window
         }
         else if (serverState != Native.ServerRunning || (connected && !videoReady))
         {
-            // Also follows the reason the receiver is offline, and audio
-            // starting or stopping while no video is shown.
             UpdateHome();
         }
+
+        // 音楽プレイヤーの入力レベルメータと経過時間の滑らか更新
+        if (connected && lastStats.AudioStreamRate > 0)
+        {
+            HomePageView.UpdateAudioLevel(lastStats.InputLevel);
+            if (audioProgress is AudioProgressState baseProg && lastStats.InputLevel > 0.002f)
+            {
+                double deltaSec = (DateTime.UtcNow - audioProgressTime).TotalSeconds;
+                double elapsed = Math.Clamp(baseProg.ElapsedSeconds + deltaSec, 0.0, baseProg.DurationSeconds);
+                double ratio = baseProg.DurationSeconds > 0 ? Math.Clamp(elapsed / baseProg.DurationSeconds, 0.0, 1.0) : 0.0;
+                HomePageView.UpdateAudioProgress(new AudioProgressState(elapsed, baseProg.DurationSeconds, ratio));
+            }
+        }
+
         if (ControlsPanel.Visibility == Visibility.Visible)
         {
             RefreshControls();
@@ -1016,28 +1693,27 @@ public partial class MainWindow : Window
         ApStats stats = lastStats;
         DateTime now = DateTime.UtcNow;
 
-        string sender = connectedName.Length > 0 ? connectedName : "AirPlay session";
+        string sender = DisplayConnectedName.Length > 0 ? DisplayConnectedName : "AirPlay セッション";
         SessionText.Text = sender;
-        SessionText.ToolTip = $"Sender: {sender}\nReceiver: {settings.ReceiverName(hostName)}";
+        SessionText.ToolTip = $"送信元: {sender}\n受信機: {settings.ReceiverName(hostName)}";
 
         string resolution = stats.VideoWidth > 0 && stats.VideoHeight > 0
             ? $"{stats.VideoWidth} × {stats.VideoHeight}" : "--";
-        string fps = stats.DisplayFps > 0 ? $"{stats.DisplayFps:0.0}" : "--";
-        string bitrate = stats.BitrateMbps > 0 ? $"{stats.BitrateMbps:0.0} Mbps" : "--";
-        StatsText.Text = $"{resolution}   {fps} fps   {bitrate}";
-        // The count covers the whole session; it is only worth a caution while
-        // frames are still being dropped.
-        DroppedText.Text = $"{stats.DroppedFrames} of {stats.TotalFrames} frames dropped";
+        string fps = stats.DisplayFps > 0 ? $"{stats.DisplayFps:0.0} fps" : "-- fps";
+        string bitrate = stats.BitrateMbps > 0 ? $"{stats.BitrateMbps:0.0} Mbps" : "-- Mbps";
+        StatsText.Text = $"{resolution} · {fps} · {bitrate}";
+
+        DroppedText.Text = $"フレームドロップ: {stats.DroppedFrames} / {stats.TotalFrames}";
         DroppedText.Visibility = now - lastDropTime < RecentDropWindow ? Visibility.Visible : Visibility.Collapsed;
 
-        ViewText.Text = $"{stats.Zoom:0.0}× / {stats.Rotation} deg";
+        ViewText.Text = $"{stats.Zoom:0.0}× / {stats.Rotation}°";
         ResetViewButton.IsEnabled = stats.Zoom > 1.0001f || stats.Rotation != 0;
         PrivacyToggle.IsChecked = capturePrivacy;
+        AlwaysOnTopToggle.IsChecked = settings.AlwaysOnTop;
         ExclusionWarning.Visibility = captureExclusionFailed ? Visibility.Visible : Visibility.Collapsed;
 
         ScreenCastOptions.Visibility = settings.ScreenCastEnabled ? Visibility.Visible : Visibility.Collapsed;
-        // The clean feed starts within a frame of being switched on, before the
-        // next statistics arrive. Only one that stays away is worth a warning.
+        ScreenCastOnBadge.Visibility = settings.ScreenCastEnabled ? Visibility.Visible : Visibility.Collapsed;
         if (!controlsPanelShown || !settings.ScreenCastEnabled || stats.CleanFeedReady != 0)
         {
             cleanFeedWaitingSince = default;
@@ -1052,25 +1728,232 @@ public partial class MainWindow : Window
         CaptureProtectionText.Visibility = settings.ScreenCastHideInterface && captureExclusionFailed
             ? Visibility.Visible : Visibility.Collapsed;
 
-        AudioText.Text = $"Sender {Percent(stats.SenderVolume)}%  Input {Percent(stats.InputLevel)}%";
+        AudioText.Text = $"端末音量 {Percent(stats.SenderVolume)}% · 入力レベル {Percent(stats.InputLevel)}%";
         VolumeText.Text = $"{volume}%";
+        SaveDeviceAdjustButton.IsEnabled = connected && !string.IsNullOrEmpty(currentDeviceKey);
     }
 
     internal static int Percent(float value) => (int)(Math.Clamp(value, 0f, 1f) * 100f + 0.5f);
 
-    // The session panel, the audio card and the bar below a video each have a slider.
+    private void SyncFreezeUi()
+    {
+        FreezeToggle.IsChecked = videoFrozen;
+        FreezeStatusBadge.Visibility = videoFrozen ? Visibility.Visible : Visibility.Collapsed;
+        FreezeIcon.Text = videoFrozen ? "\uE768" : "\uE769";
+        FreezeButtonText.Text = videoFrozen ? "映像を再開" : "映像を一時停止";
+        FreezeMuteAudioCheck.IsChecked = settings.FreezeMuteAudio;
+    }
+
+    private void Freeze_Click(object sender, RoutedEventArgs e)
+    {
+        if (!VideoShown)
+        {
+            FreezeToggle.IsChecked = false;
+            return;
+        }
+        videoFrozen = FreezeToggle.IsChecked == true;
+        Native.SetVideoFrozen(videoFrozen ? 1 : 0, settings.FreezeMuteAudio ? 1 : 0);
+        SyncFreezeUi();
+    }
+
+    private void FreezeMuteAudio_Click(object sender, RoutedEventArgs e)
+    {
+        settings.FreezeMuteAudio = FreezeMuteAudioCheck.IsChecked == true;
+        if (videoFrozen)
+        {
+            Native.SetVideoFrozen(1, settings.FreezeMuteAudio ? 1 : 0);
+        }
+        ScheduleSave();
+    }
+
+    private void LoadVideoAdjustmentsIntoControls(bool flipH, bool flipV, double brightness, double contrast, double saturation)
+    {
+        bool prev = updatingControls;
+        updatingControls = true;
+        FlipHToggle.IsChecked = flipH;
+        FlipVToggle.IsChecked = flipV;
+        BrightnessSlider.Value = Math.Clamp(Math.Round(brightness * 100.0), -100, 100);
+        ContrastSlider.Value = Math.Clamp(Math.Round(contrast * 100.0), 20, 200);
+        SaturationSlider.Value = Math.Clamp(Math.Round(saturation * 100.0), 0, 200);
+        UpdateVideoAdjustLabels();
+        updatingControls = prev;
+    }
+
+    private void UpdateVideoAdjustLabels()
+    {
+        int b = (int)Math.Round(BrightnessSlider.Value);
+        int c = (int)Math.Round(ContrastSlider.Value);
+        int s = (int)Math.Round(SaturationSlider.Value);
+        BrightnessValueText.Text = $"{b:+0;-0;0}%";
+        ContrastValueText.Text = $"{c}%";
+        SaturationValueText.Text = $"{s}%";
+        bool modified = FlipHToggle.IsChecked == true || FlipVToggle.IsChecked == true ||
+            b != 0 || c != 100 || s != 100;
+        VideoAdjustActiveBadge.Visibility = modified ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void PushVideoAdjustmentsFromControls()
+    {
+        bool flipH = FlipHToggle.IsChecked == true;
+        bool flipV = FlipVToggle.IsChecked == true;
+        float brightness = (float)(BrightnessSlider.Value / 100.0);
+        float contrast = (float)(ContrastSlider.Value / 100.0);
+        float saturation = (float)(SaturationSlider.Value / 100.0);
+        UpdateVideoAdjustLabels();
+        Native.SetVideoAdjustments(flipH ? 1 : 0, flipV ? 1 : 0, brightness, contrast, saturation);
+    }
+
+    private void VideoAdjust_Changed(object sender, RoutedEventArgs e)
+    {
+        if (updatingControls)
+        {
+            return;
+        }
+        PushVideoAdjustmentsFromControls();
+        SaveGlobalAdjustmentsIfNoDeviceOverride();
+    }
+
+    private void VideoAdjustSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (updatingControls)
+        {
+            return;
+        }
+        PushVideoAdjustmentsFromControls();
+        SaveGlobalAdjustmentsIfNoDeviceOverride();
+    }
+
+    private void SaveGlobalAdjustmentsIfNoDeviceOverride()
+    {
+        DeviceRecord? current = connected ? deviceStore.FindByKey(currentDeviceKey) : null;
+        if (current is { UseCustomVideoAdjustments: true })
+        {
+            return;
+        }
+        settings.VideoFlipH = FlipHToggle.IsChecked == true;
+        settings.VideoFlipV = FlipVToggle.IsChecked == true;
+        settings.VideoBrightness = BrightnessSlider.Value / 100.0;
+        settings.VideoContrast = ContrastSlider.Value / 100.0;
+        settings.VideoSaturation = SaturationSlider.Value / 100.0;
+        ScheduleSave();
+    }
+
+    private void ResetVideoAdjust_Click(object sender, RoutedEventArgs e)
+    {
+        LoadVideoAdjustmentsIntoControls(false, false, 0.0, 1.0, 1.0);
+        PushVideoAdjustmentsFromControls();
+        SaveGlobalAdjustmentsIfNoDeviceOverride();
+    }
+
+    private void SaveDeviceAdjust_Click(object sender, RoutedEventArgs e)
+    {
+        DeviceRecord? current = deviceStore.FindByKey(currentDeviceKey);
+        if (current == null)
+        {
+            return;
+        }
+        current.UseCustomVideoAdjustments = true;
+        current.FlipH = FlipHToggle.IsChecked == true;
+        current.FlipV = FlipVToggle.IsChecked == true;
+        current.Brightness = BrightnessSlider.Value / 100.0;
+        current.Contrast = ContrastSlider.Value / 100.0;
+        current.Saturation = SaturationSlider.Value / 100.0;
+        deviceStore.Save();
+        DeviceAdjustSavedText.Text = $"{current.DisplayName} 専用として保存しました ✓";
+        DeviceAdjustSavedText.Visibility = Visibility.Visible;
+        deviceAdjustSavedTimer.Stop();
+        deviceAdjustSavedTimer.Start();
+        HistoryPageView.Refresh(currentDeviceKey);
+    }
+
+    private void PresetIphonePortrait_Click(object sender, RoutedEventArgs e) => ApplyWindowAspectPreset(9.0, 19.5);
+    private void PresetIpadLandscape_Click(object sender, RoutedEventArgs e) => ApplyWindowAspectPreset(4.0, 3.0);
+    private void Preset16x9_Click(object sender, RoutedEventArgs e) => ApplyWindowAspectPreset(16.0, 9.0);
+    private void Preset1To1_Click(object sender, RoutedEventArgs e) => ApplyWindow1To1Preset();
+
+    private void ApplyWindowAspectPreset(double aspectW, double aspectH)
+    {
+        if (fullscreen) ToggleFullscreen();
+        if (pip) SetPictureInPicture(false);
+        if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal;
+
+        double scale = DpiScale;
+        Win32.Rect work = Win32.GetWorkArea(hwnd);
+        Win32.Rect window = Win32.GetWindowRect(hwnd);
+        Win32.Rect client = Win32.GetClientRect(hwnd);
+        double sideWidth = (ControlsWanted ? PanelWidth : ShowControlsStrip.Width) +
+            (NavRail.Visibility == Visibility.Visible ? NavRail.Width : 0);
+        int chromeWidth = window.Width - client.Width + (int)Math.Round(sideWidth * scale);
+        int chromeHeight = window.Height - client.Height;
+
+        int maxVideoW = Math.Max(1, work.Width - chromeWidth);
+        int maxVideoH = Math.Max(1, work.Height - chromeHeight);
+        int targetH = Math.Clamp((int)Math.Round(work.Height * 0.78) - chromeHeight, 240, maxVideoH);
+        int targetW = (int)Math.Round(targetH * aspectW / aspectH);
+        if (targetW > maxVideoW)
+        {
+            targetW = maxVideoW;
+            targetH = (int)Math.Round(targetW * aspectH / aspectW);
+        }
+
+        int outerW = Math.Clamp(targetW + chromeWidth, Math.Min((int)Math.Round(MinWidth * scale), work.Width), work.Width);
+        int outerH = Math.Clamp(targetH + chromeHeight, Math.Min((int)Math.Round(MinHeight * scale), work.Height), work.Height);
+        int x = Math.Clamp((window.Left + window.Right - outerW) / 2, work.Left, work.Right - outerW);
+        int y = Math.Clamp((window.Top + window.Bottom - outerH) / 2, work.Top, work.Bottom - outerH);
+        Win32.SetWindowPos(hwnd, 0, x, y, outerW, outerH, Win32.SwpNoZOrder | Win32.SwpNoActivate);
+    }
+
+    private void ApplyWindow1To1Preset()
+    {
+        if (videoWidth <= 0 || videoHeight <= 0)
+        {
+            return;
+        }
+        if (fullscreen) ToggleFullscreen();
+        if (pip) SetPictureInPicture(false);
+        if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal;
+
+        double scale = DpiScale;
+        Win32.Rect work = Win32.GetWorkArea(hwnd);
+        Win32.Rect window = Win32.GetWindowRect(hwnd);
+        Win32.Rect client = Win32.GetClientRect(hwnd);
+        double sideWidth = (ControlsWanted ? PanelWidth : ShowControlsStrip.Width) +
+            (NavRail.Visibility == Visibility.Visible ? NavRail.Width : 0);
+        int chromeWidth = window.Width - client.Width + (int)Math.Round(sideWidth * scale);
+        int chromeHeight = window.Height - client.Height;
+        (int shownW, int shownH) = rotation is 90 or 270 ? (videoHeight, videoWidth) : (videoWidth, videoHeight);
+
+        int maxVideoW = Math.Max(1, work.Width - chromeWidth);
+        int maxVideoH = Math.Max(1, work.Height - chromeHeight);
+        double fit = Math.Min(1.0, Math.Min((double)maxVideoW / shownW, (double)maxVideoH / shownH));
+        int targetW = (int)Math.Round(shownW * fit);
+        int targetH = (int)Math.Round(shownH * fit);
+        int outerW = Math.Clamp(targetW + chromeWidth, Math.Min((int)Math.Round(MinWidth * scale), work.Width), work.Width);
+        int outerH = Math.Clamp(targetH + chromeHeight, Math.Min((int)Math.Round(MinHeight * scale), work.Height), work.Height);
+        int x = Math.Clamp((window.Left + window.Right - outerW) / 2, work.Left, work.Right - outerW);
+        int y = Math.Clamp((window.Top + window.Bottom - outerH) / 2, work.Top, work.Bottom - outerH);
+        Win32.SetWindowPos(hwnd, 0, x, y, outerW, outerH, Win32.SwpNoZOrder | Win32.SwpNoActivate);
+    }
+
     private void ShowVolume()
     {
         bool wasUpdating = updatingControls;
         updatingControls = true;
         VolumeSlider.Value = volume;
-        AudioVolumeSlider.Value = volume;
         StreamVolumeSlider.Value = volume;
+        HomePageView.SetVolume(volume);
         updatingControls = wasUpdating;
-        VolumeText.Text = AudioVolumeText.Text = StreamVolumeText.Text = $"{volume}%";
+        VolumeText.Text = StreamVolumeText.Text = $"{volume}%";
     }
 
-    // The user's own choice for the panel, which also ends a forced one.
+    private void SetVolume(int newVolume)
+    {
+        volume = Math.Clamp(newVolume, 0, 100);
+        settings.LocalVolume = volume;
+        ShowVolume();
+        ApplySettings();
+    }
+
     private void SetShowControls(bool show)
     {
         controlsForcedOpen = false;
@@ -1088,25 +1971,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private void TogglePerfWindow()
-    {
-        if (perfWindow != null)
-        {
-            perfWindow.Close();
-            return;
-        }
-        PerfWindow window = new() { Owner = this, MaxHeight = MaxDialogHeight };
-        window.Closed += (_, _) =>
-        {
-            if (perfWindow == window)
-            {
-                perfWindow = null;
-            }
-        };
-        perfWindow = window;
-        window.Show();
-    }
-
     private void SetCapturePrivacy(bool enabled)
     {
         if ((enabled && !connected) || capturePrivacy == enabled)
@@ -1122,15 +1986,10 @@ public partial class MainWindow : Window
             return;
         }
         Native.SetCapturePrivacy(enabled ? 1 : 0);
-        // While it is on, the controls open so that it can be turned off
-        // again; capture software cannot see this window. The saved choice for
-        // the panel is not changed and applies again afterwards.
         controlsForcedOpen = enabled;
         UpdateView(animatePanel: true);
     }
 
-    // Privacy mode and Screen Cast's "Hide interface" both exclude this window
-    // from screen capture.
     private bool UpdateCaptureExclusion()
     {
         bool exclude = capturePrivacy || (settings.ScreenCastEnabled && settings.ScreenCastHideInterface);
@@ -1166,7 +2025,6 @@ public partial class MainWindow : Window
     {
         if (WindowState == WindowState.Minimized)
         {
-            // It stays minimized and opens as it was when the user restores it.
             WindowStyle = savedStyle;
             ResizeMode = savedResizeMode;
             MinWidth = savedMinWidth;
@@ -1201,23 +2059,25 @@ public partial class MainWindow : Window
             }
             SaveWindowState();
             pip = true;
-            perfWindow?.Close();
+            currentPage = NavPage.Video;
             WindowState = WindowState.Normal;
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.CanResize;
             MinWidth = 0;
             MinHeight = 0;
             Topmost = true;
-            Title = $"{App.ProductName} - Picture in picture";
+            Title = $"{AppBranding.AppName} - ピクチャー イン ピクチャー";
+            ApplyNavRailLayout(animate: false);
             UpdateView();
             SizePip(PipLongEdge, true);
         }
         else
         {
             pip = false;
-            Topmost = false;
-            Title = App.ProductName;
+            Topmost = settings.AlwaysOnTop;
+            Title = AppBranding.AppName;
             RestoreWindowState();
+            ApplyNavRailLayout(animate: false);
             UpdateView();
         }
     }
@@ -1233,9 +2093,6 @@ public partial class MainWindow : Window
         return (double)width / height;
     }
 
-    // Sizes the picture-in-picture video area so its long edge is longEdge DIPs
-    // at the video's aspect ratio. The window is either placed in the work
-    // area's bottom-right corner or kept centered where it is.
     private void SizePip(double longEdge, bool placeBottomRight)
     {
         double aspect = PipAspect();
@@ -1272,29 +2129,79 @@ public partial class MainWindow : Window
         SizePip(Math.Max(longEdge, PipMinLongEdge), false);
     }
 
-    // Fits the window to the video within 95% x 80% of the monitor's work area,
-    // keeping the window's center where the user left it.
     private void FitWindowToVideo()
     {
         if (videoWidth <= 0 || videoHeight <= 0 || WindowState != WindowState.Normal)
         {
             return;
         }
+        ApplyWindowFit(0.95, 0.80, rememberPreSession: true);
+    }
+
+    private void FitWindowToVideoExact()
+    {
+        if (videoWidth <= 0 || videoHeight <= 0)
+        {
+            return;
+        }
+        if (fullscreen)
+        {
+            ToggleFullscreen();
+        }
+        if (pip)
+        {
+            ResizePipToAspect();
+            return;
+        }
+        if (WindowState == WindowState.Maximized)
+        {
+            WindowState = WindowState.Normal;
+        }
         double scale = DpiScale;
         Win32.Rect work = Win32.GetWorkArea(hwnd);
         Win32.Rect window = Win32.GetWindowRect(hwnd);
         Win32.Rect client = Win32.GetClientRect(hwnd);
-        // Beside the video sits the controls panel or the strip that opens it.
-        // Neither is laid out yet when a session's first frame arrives, so the
-        // width comes from what the view is about to show.
-        double sideWidth = ControlsWanted ? PanelWidth : ShowControlsStrip.Width;
+        double sideWidth = (ControlsWanted ? PanelWidth : ShowControlsStrip.Width) +
+            (NavRail.Visibility == Visibility.Visible ? NavRail.Width : 0);
         int chromeWidth = window.Width - client.Width + (int)Math.Round(sideWidth * scale);
         int chromeHeight = window.Height - client.Height;
         (int shownWidth, int shownHeight) = rotation is 90 or 270
             ? (videoHeight, videoWidth) : (videoWidth, videoHeight);
 
-        int maxWidth = Math.Max(1, work.Width * 95 / 100 - chromeWidth);
-        int maxHeight = Math.Max(1, work.Height * 80 / 100 - chromeHeight);
+        int maxVideoW = Math.Max(1, work.Width - chromeWidth);
+        int maxVideoH = Math.Max(1, work.Height - chromeHeight);
+        int targetH = Math.Clamp(client.Height, Math.Min((int)Math.Round(MinHeight * scale) - chromeHeight, maxVideoH), maxVideoH);
+        int targetW = (int)((long)targetH * shownWidth / shownHeight);
+        if (targetW > maxVideoW)
+        {
+            targetW = maxVideoW;
+            targetH = (int)((long)targetW * shownHeight / shownWidth);
+        }
+
+        int outerWidth = Math.Clamp(targetW + chromeWidth, Math.Min((int)Math.Round(MinWidth * scale), work.Width), work.Width);
+        int outerHeight = Math.Clamp(targetH + chromeHeight, Math.Min((int)Math.Round(MinHeight * scale), work.Height), work.Height);
+        int x = Math.Clamp((window.Left + window.Right - outerWidth) / 2, work.Left, work.Right - outerWidth);
+        int y = Math.Clamp((window.Top + window.Bottom - outerHeight) / 2, work.Top, work.Bottom - outerHeight);
+        Win32.SetWindowPos(hwnd, 0, x, y, outerWidth, outerHeight, Win32.SwpNoZOrder | Win32.SwpNoActivate);
+        fittedRect = Win32.GetWindowRect(hwnd);
+        fitsUntouched = false;
+    }
+
+    private void ApplyWindowFit(double workWidthRatio, double workHeightRatio, bool rememberPreSession)
+    {
+        double scale = DpiScale;
+        Win32.Rect work = Win32.GetWorkArea(hwnd);
+        Win32.Rect window = Win32.GetWindowRect(hwnd);
+        Win32.Rect client = Win32.GetClientRect(hwnd);
+        double sideWidth = (ControlsWanted ? PanelWidth : ShowControlsStrip.Width) +
+            (NavRail.Visibility == Visibility.Visible ? NavRail.Width : 0);
+        int chromeWidth = window.Width - client.Width + (int)Math.Round(sideWidth * scale);
+        int chromeHeight = window.Height - client.Height;
+        (int shownWidth, int shownHeight) = rotation is 90 or 270
+            ? (videoHeight, videoWidth) : (videoWidth, videoHeight);
+
+        int maxWidth = Math.Max(1, (int)(work.Width * workWidthRatio) - chromeWidth);
+        int maxHeight = Math.Max(1, (int)(work.Height * workHeightRatio) - chromeHeight);
         int targetWidth = maxWidth;
         int targetHeight = (int)((long)targetWidth * shownHeight / shownWidth);
         if (targetHeight > maxHeight)
@@ -1307,23 +2214,23 @@ public partial class MainWindow : Window
         int outerHeight = Math.Clamp(targetHeight + chromeHeight, Math.Min((int)Math.Round(MinHeight * scale), work.Height), work.Height);
         int x = Math.Clamp((window.Left + window.Right - outerWidth) / 2, work.Left, work.Right - outerWidth);
         int y = Math.Clamp((window.Top + window.Bottom - outerHeight) / 2, work.Top, work.Bottom - outerHeight);
-        if (preSessionRect == null)
+        if (rememberPreSession)
         {
-            preSessionRect = window;
-            preSessionScale = scale;
-            fitsUntouched = true;
-        }
-        else if (!window.Matches(fittedRect))
-        {
-            fitsUntouched = false;
+            if (preSessionRect == null)
+            {
+                preSessionRect = window;
+                preSessionScale = scale;
+                fitsUntouched = true;
+            }
+            else if (!window.Matches(fittedRect))
+            {
+                fitsUntouched = false;
+            }
         }
         Win32.SetWindowPos(hwnd, 0, x, y, outerWidth, outerHeight, Win32.SwpNoZOrder | Win32.SwpNoActivate);
         fittedRect = Win32.GetWindowRect(hwnd);
     }
 
-    // Undoes FitWindowToVideo when the session ends. A window that is still
-    // where the fits left it goes back to exactly where it was; one the user
-    // has moved or resized since gets its old size around its center.
     private void RestorePreSessionSize()
     {
         if (preSessionRect is not Win32.Rect before)
@@ -1336,7 +2243,6 @@ public partial class MainWindow : Window
             return;
         }
         Win32.Rect now = Win32.GetWindowRect(hwnd);
-        // It may be on a monitor with a different scale by now.
         double rescale = DpiScale / preSessionScale;
         int width = (int)Math.Round(before.Width * rescale);
         int height = (int)Math.Round(before.Height * rescale);
@@ -1358,8 +2264,6 @@ public partial class MainWindow : Window
         return 0;
     }
 
-    // Keeps the picture-in-picture video area at the video's aspect ratio while
-    // the user drags an edge or corner.
     private unsafe void ConstrainPipRect(int edge, Win32.Rect* rect)
     {
         double aspect = PipAspect();
@@ -1400,28 +2304,16 @@ public partial class MainWindow : Window
         adjustedWidth += chromeWidth;
         adjustedHeight += chromeHeight;
 
-        if (left)
-        {
-            rect->Left = rect->Right - adjustedWidth;
-        }
-        else if (right)
-        {
-            rect->Right = rect->Left + adjustedWidth;
-        }
+        if (left) rect->Left = rect->Right - adjustedWidth;
+        else if (right) rect->Right = rect->Left + adjustedWidth;
         else
         {
             int centerX = (rect->Left + rect->Right) / 2;
             rect->Left = centerX - adjustedWidth / 2;
             rect->Right = rect->Left + adjustedWidth;
         }
-        if (top)
-        {
-            rect->Top = rect->Bottom - adjustedHeight;
-        }
-        else if (bottom)
-        {
-            rect->Bottom = rect->Top + adjustedHeight;
-        }
+        if (top) rect->Top = rect->Bottom - adjustedHeight;
+        else if (bottom) rect->Bottom = rect->Top + adjustedHeight;
         else
         {
             int centerY = (rect->Top + rect->Bottom) / 2;
@@ -1439,8 +2331,7 @@ public partial class MainWindow : Window
         e.Cancel = true;
         if (connected || streaming)
         {
-            // Closing during a session ends it and returns to the home screen.
-            EndSession();
+            RequestDisconnect(fromWindowClose: true);
         }
         else if (settings.MinimizeOnClose)
         {
@@ -1452,49 +2343,92 @@ public partial class MainWindow : Window
         }
     }
 
-    // The window stays open when the session then ends, also with "Hide to
-    // system tray after disconnecting"; the user is right here. The request is
-    // only remembered for a moment, so one that came to nothing cannot keep a
-    // later session's end from hiding the window.
+    private void RequestDisconnect(bool fromWindowClose)
+    {
+        if (!connected && !streaming)
+        {
+            return;
+        }
+        if (!settings.ConfirmDisconnect)
+        {
+            if (fromWindowClose && settings.MinimizeOnClose)
+            {
+                Hide();
+                return;
+            }
+            EndSession();
+            return;
+        }
+
+        ConfirmDisconnectWindow dialog = new(
+            DisplayConnectedName, allowMinimizeToTray: fromWindowClose && settings.MinimizeOnClose)
+        {
+            Owner = this,
+        };
+        dialog.ShowDialog();
+        if (dialog.DontAskAgain && dialog.Choice != DisconnectChoice.Cancel)
+        {
+            settings.ConfirmDisconnect = false;
+            SettingsPageView.SyncFromSettings();
+            ScheduleSave();
+        }
+        if (dialog.Choice == DisconnectChoice.Disconnect)
+        {
+            EndSession();
+        }
+        else if (dialog.Choice == DisconnectChoice.HideToTray)
+        {
+            Hide();
+        }
+    }
+
     private void EndSession()
     {
         sessionEndRequested = DateTime.UtcNow;
         Native.Disconnect();
     }
 
-    private void Window_KeyDown(object sender, KeyEventArgs e)
+    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        HandleKeyDown(e);
+        if (ShortcutsPageView.IsCapturing)
+        {
+            e.Handled = ShortcutsPageView.HandleCaptureKey(e);
+            return;
+        }
+        if (e.IsRepeat)
+        {
+            return;
+        }
+        Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+        ModifierKeys modifiers = Keyboard.Modifiers;
+        bool ctrl = (modifiers & ModifierKeys.Control) != 0;
+        bool shift = (modifiers & ModifierKeys.Shift) != 0;
+        bool alt = (modifiers & (ModifierKeys.Alt | ModifierKeys.Windows)) != 0;
+        if (!ctrl && !alt && IsTextInputFocused() && key != Key.Escape && key != Key.F1)
+        {
+            return;
+        }
+        if (HandleShortcut(KeyInterop.VirtualKeyFromKey(key), ctrl, shift, alt))
+        {
+            e.Handled = true;
+        }
     }
 
     private void PipBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        // DragMove throws if the button has been let go again by now.
         if (Mouse.LeftButton == MouseButtonState.Pressed)
         {
             DragMove();
         }
     }
 
-    private void HideControls_Click(object sender, RoutedEventArgs e)
-    {
-        SetShowControls(false);
-    }
+    private void HideControls_Click(object sender, RoutedEventArgs e) => SetShowControls(false);
 
-    private void ShowControls_Click(object sender, RoutedEventArgs e)
-    {
-        SetShowControls(true);
-    }
+    private void ShowControls_Click(object sender, RoutedEventArgs e) => SetShowControls(true);
 
-    private void ExitPip_Click(object sender, RoutedEventArgs e)
-    {
-        SetPictureInPicture(false);
-    }
+    private void ExitPip_Click(object sender, RoutedEventArgs e) => SetPictureInPicture(false);
 
-    private void Rotate_Click(object sender, RoutedEventArgs e)
-    {
-        Rotate();
-    }
+    private void Rotate_Click(object sender, RoutedEventArgs e) => Rotate();
 
     private void ResetView_Click(object sender, RoutedEventArgs e)
     {
@@ -1502,16 +2436,123 @@ public partial class MainWindow : Window
         rotation = 0;
     }
 
-    private void Pip_Click(object sender, RoutedEventArgs e)
+    private void FitVideo_Click(object sender, RoutedEventArgs e) => FitWindowToVideoExact();
+
+    private void Pip_Click(object sender, RoutedEventArgs e) => SetPictureInPicture(!pip);
+
+    private void AlwaysOnTop_Click(object sender, RoutedEventArgs e)
     {
-        SetPictureInPicture(!pip);
+        settings.AlwaysOnTop = AlwaysOnTopToggle.IsChecked == true;
+        Topmost = pip || settings.AlwaysOnTop;
+        ScheduleSave();
     }
 
     private void Privacy_Click(object sender, RoutedEventArgs e)
     {
         SetCapturePrivacy(PrivacyToggle.IsChecked == true);
-        // Shows the actual state if privacy could not be turned on.
         RefreshControls();
+    }
+
+    private async void Screenshot_Click(object sender, RoutedEventArgs e) => await SaveScreenshotAsync();
+
+    private unsafe Task SaveScreenshotAsync()
+    {
+        if (!VideoShown)
+        {
+            return Task.CompletedTask;
+        }
+        int width = 0;
+        int height = 0;
+        int required = Native.CopyFrameBgra(null, 0, &width, &height);
+        if (required <= 0 || width <= 0 || height <= 0)
+        {
+            return Task.CompletedTask;
+        }
+        byte[] bgra = new byte[required];
+        int written;
+        fixed (byte* ptr = bgra)
+        {
+            written = Native.CopyFrameBgra(ptr, bgra.Length, &width, &height);
+        }
+        if (written <= 0 || width <= 0 || height <= 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        string folder = System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
+            AppBranding.ScreenshotFolderName);
+        string baseName = $"{AppBranding.ScreenshotPrefix}_{DateTime.Now:yyyyMMdd_HHmmss}";
+        int outW = width;
+        int outH = height;
+
+        return Task.Run(() =>
+        {
+            Directory.CreateDirectory(folder);
+            string filePath = System.IO.Path.Combine(folder, baseName + ".png");
+            int suffix = 1;
+            while (File.Exists(filePath))
+            {
+                filePath = System.IO.Path.Combine(folder, $"{baseName}_{suffix++}.png");
+            }
+            BitmapSource bitmap = BitmapSource.Create(
+                outW, outH, 96, 96, PixelFormats.Bgra32, null, bgra, outW * 4);
+            bitmap.Freeze();
+            PngBitmapEncoder encoder = new();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using FileStream stream = File.Create(filePath);
+            encoder.Save(stream);
+            return filePath;
+        }).ContinueWith(t =>
+        {
+            if (quitting)
+            {
+                return;
+            }
+            if (t.IsFaulted)
+            {
+                App.LogError("screenshot", t.Exception?.GetBaseException() ?? (object)"unknown");
+                MessageBox.Show(this,
+                    "スクリーンショットを保存できませんでした。\nピクチャフォルダの書き込み権限を確認してください。",
+                    AppBranding.AppName, MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            lastScreenshotPath = t.Result;
+            ScreenshotBannerText.Text = "保存しました";
+            ScreenshotBanner.Visibility = Visibility.Visible;
+            if (!controlsPanelShown)
+            {
+                SetShowControls(true);
+            }
+            screenshotBannerTimer.Stop();
+            screenshotBannerTimer.Start();
+        }, TaskScheduler.FromCurrentSynchronizationContext());
+    }
+
+    private void OpenScreenshotFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrEmpty(lastScreenshotPath) && File.Exists(lastScreenshotPath))
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe")
+                {
+                    Arguments = $"/select,\"{lastScreenshotPath}\"",
+                    UseShellExecute = true,
+                })?.Dispose();
+                return;
+            }
+            catch (Exception)
+            {
+            }
+        }
+        string folder = System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
+            AppBranding.ScreenshotFolderName);
+        if (Directory.Exists(folder))
+        {
+            App.OpenExternal(folder);
+        }
     }
 
     private void ScreenCast_Click(object sender, RoutedEventArgs e)
@@ -1528,51 +2569,36 @@ public partial class MainWindow : Window
         {
             return;
         }
-        settings.QualityPreset = QualityCombo.SelectedIndex;
+        sessionQualityPreset = QualityCombo.SelectedIndex;
+        if (!connected)
+        {
+            settings.QualityPreset = sessionQualityPreset;
+        }
+        else if (deviceStore.FindByKey(currentDeviceKey) is not { QualityPreset: not null })
+        {
+            settings.QualityPreset = sessionQualityPreset;
+        }
         ApplySettings();
     }
 
-    // Moving a slider is the only thing that changes the saved volume.
     private void Volume_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (updatingControls)
         {
             return;
         }
-        volume = (int)Math.Round(((Slider)sender).Value);
-        settings.LocalVolume = volume;
-        ShowVolume();
-        ApplySettings();
+        SetVolume((int)Math.Round(((Slider)sender).Value));
     }
 
-    // Play/pause, track and sender volume buttons; each carries its DACP
-    // command in Tag.
-    private void RemoteCommand_Click(object sender, RoutedEventArgs e)
-    {
-        if (connected && sender is FrameworkElement { Tag: string command })
-        {
-            Native.RemoteCommand(command);
-        }
-    }
+    private void Fullscreen_Click(object sender, RoutedEventArgs e) => ToggleFullscreen();
 
-    private void Fullscreen_Click(object sender, RoutedEventArgs e)
-    {
-        ToggleFullscreen();
-    }
+    private void Disconnect_Click(object sender, RoutedEventArgs e) => RequestDisconnect(fromWindowClose: false);
 
-    private void Disconnect_Click(object sender, RoutedEventArgs e)
-    {
-        if (connected || streaming)
-        {
-            EndSession();
-        }
-    }
-
-    private async void RestartBonjour_Click(object sender, RoutedEventArgs e)
+    private async void RestartBonjourAsync()
     {
         try
         {
-            RestartBonjourButton.IsEnabled = false;
+            HomePageView.SetBonjourButtonEnabled(false);
             BonjourRestartResult result;
             try
             {
@@ -1580,7 +2606,7 @@ public partial class MainWindow : Window
             }
             finally
             {
-                RestartBonjourButton.IsEnabled = true;
+                HomePageView.SetBonjourButtonEnabled(true);
             }
             if (quitting)
             {
@@ -1588,12 +2614,16 @@ public partial class MainWindow : Window
             }
             if (result == BonjourRestartResult.Restarted)
             {
+                receptionPaused = false;
+                UpdateTrayPauseMenu();
                 Native.RestartReceiver();
+                await RefreshDiagnosticsAsync();
             }
             else if (result == BonjourRestartResult.Failed)
             {
-                MessageBox.Show(this, "The Bonjour service could not be restarted.\n\nRestart it in services.msc.",
-                    App.ProductName, MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show(this,
+                    "Bonjour サービスを再起動できませんでした。\nWindows の「サービス (services.msc)」から手動で再起動してください。",
+                    AppBranding.AppName, MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
         catch (Exception error)
@@ -1602,75 +2632,70 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void Firewall_Click(object sender, RoutedEventArgs e)
+    private async void HandleBannerActionAsync(string action)
     {
+        HomePageView.SetBannerActionEnabled(false);
         try
         {
-            if (firewallStatus == FirewallStatus.PublicNetwork)
+            switch (action)
             {
-                App.OpenExternal("ms-settings:network-status");
-                return;
+                case "bonjour":
+                    BonjourRestartResult bj = await Task.Run(BonjourService.Restart);
+                    if (bj == BonjourRestartResult.Restarted)
+                    {
+                        receptionPaused = false;
+                        UpdateTrayPauseMenu();
+                        Native.RestartReceiver();
+                    }
+                    else if (bj == BonjourRestartResult.Failed)
+                    {
+                        MessageBox.Show(this,
+                            "Bonjour サービスを再起動できませんでした。\nservices.msc から手動で再起動してください。",
+                            AppBranding.AppName, MessageBoxButton.OK, MessageBoxImage.Error);
+                    }
+                    break;
+                case "firewall_allow":
+                    if (Environment.ProcessPath is string allowPath)
+                    {
+                        await Task.Run(() => Firewall.AllowProgram(allowPath));
+                    }
+                    break;
+                case "firewall_repair":
+                    if (Environment.ProcessPath is string repairPath)
+                    {
+                        await Task.Run(() => Firewall.RepairBlockAndAllow(repairPath));
+                    }
+                    break;
+                case "set_private":
+                    if (diagnostics.Network.InterfaceIndex is int idx)
+                    {
+                        await Task.Run(() => Firewall.SetNetworkPrivate(idx));
+                    }
+                    break;
+                case "vpn":
+                    App.OpenExternal("ms-settings:network-vpn");
+                    return;
             }
-            if (firewallStatus == FirewallStatus.BlockedByRule)
-            {
-                App.OpenExternal(Firewall.RulesConsole);
-                return;
-            }
-            if (Environment.ProcessPath is not string program)
-            {
-                return;
-            }
-            FirewallButton.IsEnabled = false;
-            FirewallChange change;
-            try
-            {
-                change = await Task.Run(() => Firewall.AllowProgram(program));
-            }
-            finally
-            {
-                FirewallButton.IsEnabled = true;
-            }
-            if (quitting || change == FirewallChange.Declined)
-            {
-                return;
-            }
-            // The rule only counts once the firewall is seen to let devices in.
-            await RefreshFirewallStatus();
-            if (!quitting && (change == FirewallChange.Failed ||
-                firewallStatus is FirewallStatus.Blocked or FirewallStatus.BlockedByRule))
-            {
-                MessageBox.Show(this,
-                    "The receiver is still blocked by Windows Firewall.\n\n" +
-                    "Allow AirPlayServer.exe on private networks in the Windows Firewall settings.",
-                    App.ProductName, MessageBoxButton.OK, MessageBoxImage.Warning);
-            }
+            await RefreshDiagnosticsAsync();
         }
         catch (Exception error)
         {
-            App.LogError("firewall", error);
+            App.LogError("banner", error);
+        }
+        finally
+        {
+            HomePageView.SetBannerActionEnabled(true);
         }
     }
 
-    private void Settings_Click(object sender, RoutedEventArgs e)
+    private async void IgnoreVpnAsync()
     {
-        SettingsWindow dialog = new(settings, hostName, hwnd, ApplySettings)
+        if (!settings.IgnoreVpnAdapters(diagnostics.Network.ActiveVpnAdapters))
         {
-            Owner = this,
-            MaxHeight = MaxDialogHeight,
-        };
-        settingsDialog = dialog;
-        dialog.CheckRequested += () => CheckForUpdates(manual: true);
-        dialog.UpdateOptionsChanged += UpdateOptionsChanged;
-        RefreshUpdateStatus();
-        dialog.ShowDialog();
-        settingsDialog = null;
-        if (dialog.QuitRequested)
-        {
-            Quit();
+            return;
         }
-        else
-        {
-            QueueUpdatePrompt();
-        }
+        ScheduleSave();
+        SettingsPageView.SyncFromSettings();
+        await RefreshDiagnosticsAsync();
     }
 }

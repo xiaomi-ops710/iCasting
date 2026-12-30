@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -9,6 +10,43 @@ using System.Threading.Tasks;
 
 namespace AirPlayServer;
 
+internal enum UpdateCheckStatus
+{
+    UpToDate,
+    UpdateAvailable,
+    NotFound,
+    RateLimited,
+    NetworkError,
+    InvalidData,
+}
+
+internal sealed record UpdateCheckResult(
+    UpdateCheckStatus Status,
+    UpdateInfo? Update = null,
+    string? ErrorDetail = null)
+{
+    public string FormatStatusMessage(bool manual, Version currentVersion)
+    {
+        if (!manual)
+        {
+            return Status == UpdateCheckStatus.UpdateAvailable && Update != null
+                ? $"{Update.Tag} が利用可能です"
+                : "";
+        }
+
+        return Status switch
+        {
+            UpdateCheckStatus.UpToDate => $"最新バージョン（v{currentVersion}）をお使いです",
+            UpdateCheckStatus.UpdateAvailable when Update != null => $"{Update.Tag} が利用可能です",
+            UpdateCheckStatus.NotFound => "公開済みのリリースが見つかりませんでした（まだ公開されていない可能性があります）",
+            UpdateCheckStatus.RateLimited => "GitHub API のアクセス上限に達しました。しばらくしてから再度お試しください",
+            UpdateCheckStatus.NetworkError => "インターネット接続または GitHub への接続を確認できませんでした",
+            UpdateCheckStatus.InvalidData => "リリース情報の読み取りに失敗しました。GitHub ページから直接ご確認ください",
+            _ => "",
+        };
+    }
+}
+
 internal sealed record UpdateInfo(Version Version, string Notes)
 {
     public string Tag => $"v{Version}";
@@ -17,33 +55,90 @@ internal sealed record UpdateInfo(Version Version, string Notes)
 
 internal static class UpdateChecker
 {
-    private const string Repository = "xenos1337/AirPlayServer";
-    private const string LatestReleaseUrl = "https://api.github.com/repos/" + Repository + "/releases/latest";
-    internal const string Releases = "https://github.com/" + Repository + "/releases";
+    internal const string Repository = AppBranding.Repository;
+    private const string LatestReleaseUrl = AppBranding.LatestReleaseApiUrl;
+    internal const string Releases = AppBranding.ReleasesUrl;
     private static readonly HttpClient Client = new() { MaxResponseContentBufferSize = 1024 * 1024 };
 
-    // CI only publishes x64 packages. Local builds stay at 0.0.0.
     public static Version CurrentVersion { get; } = new(
         Assembly.GetExecutingAssembly().GetName().Version!.ToString(3));
 
-    public static bool IsReleaseBuild => CurrentVersion > new Version(0, 0, 0) &&
+    // AppBranding.EnableGitHubUpdateChecks が false の間は、一切のリクエストを行いません。
+    public static bool IsReleaseBuild =>
+        AppBranding.EnableGitHubUpdateChecks &&
+        CurrentVersion > new Version(0, 0, 0) &&
         RuntimeInformation.ProcessArchitecture == Architecture.X64;
 
     static UpdateChecker()
     {
-        Client.DefaultRequestHeaders.UserAgent.ParseAdd($"AirPlayServer/{CurrentVersion}");
+        Client.DefaultRequestHeaders.UserAgent.ParseAdd($"{AppBranding.GitHubRepo}/{CurrentVersion}");
     }
 
     public static async Task<UpdateInfo?> CheckAsync(CancellationToken cancellation)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        timeout.CancelAfter(TimeSpan.FromSeconds(15));
-        return ParseRelease(await Client.GetStringAsync(LatestReleaseUrl, timeout.Token));
+        UpdateCheckResult result = await CheckResultAsync(cancellation);
+        return result.Status switch
+        {
+            UpdateCheckStatus.UpdateAvailable => result.Update,
+            UpdateCheckStatus.UpToDate => null,
+            _ => throw new InvalidDataException(result.ErrorDetail ?? result.Status.ToString()),
+        };
     }
 
-    // Only the vX.Y.Z tags stamped by the release workflow can name a download.
-    // Never use a URL or a file name supplied by the release body.
-    internal static UpdateInfo? ParseRelease(string json)
+    public static Task<UpdateCheckResult> CheckResultAsync(CancellationToken cancellation) =>
+        CheckWithClientAsync(Client, CurrentVersion, cancellation);
+
+    internal static async Task<UpdateCheckResult> CheckWithClientAsync(
+        HttpClient client, Version currentVersion, CancellationToken cancellation)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        try
+        {
+            using HttpRequestMessage request = new(HttpMethod.Get, LatestReleaseUrl);
+            using HttpResponseMessage response = await client.SendAsync(request, HttpCompletionOption.ResponseContentRead, timeout.Token);
+
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return new UpdateCheckResult(UpdateCheckStatus.NotFound, ErrorDetail: "HTTP 404");
+            }
+            if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
+            {
+                return new UpdateCheckResult(UpdateCheckStatus.RateLimited, ErrorDetail: $"HTTP {(int)response.StatusCode}");
+            }
+            if (!response.IsSuccessStatusCode)
+            {
+                return new UpdateCheckResult(UpdateCheckStatus.NetworkError, ErrorDetail: $"HTTP {(int)response.StatusCode}");
+            }
+
+            string json = await response.Content.ReadAsStringAsync(timeout.Token);
+            if (json.Length > 1024 * 1024)
+            {
+                return new UpdateCheckResult(UpdateCheckStatus.InvalidData, ErrorDetail: "Response too large");
+            }
+            UpdateInfo? update = ParseRelease(json, currentVersion);
+            return update != null
+                ? new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, update)
+                : new UpdateCheckResult(UpdateCheckStatus.UpToDate);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            return new UpdateCheckResult(UpdateCheckStatus.NetworkError, ErrorDetail: e.Message);
+        }
+        catch (Exception e) when (e is JsonException or InvalidDataException or System.Collections.Generic.KeyNotFoundException or FormatException or InvalidOperationException)
+        {
+            return new UpdateCheckResult(UpdateCheckStatus.InvalidData, ErrorDetail: e.Message);
+        }
+    }
+
+    internal static UpdateInfo? ParseRelease(string json) => ParseRelease(json, CurrentVersion);
+
+    // Only vX.Y.Z tags pointing at this repository's release URL are accepted.
+    internal static UpdateInfo? ParseRelease(string json, Version currentVersion)
     {
         using JsonDocument document = JsonDocument.Parse(json);
         JsonElement release = document.RootElement;
@@ -55,15 +150,14 @@ internal static class UpdateChecker
         {
             throw new InvalidDataException("Unexpected release on GitHub.");
         }
-        if (version <= CurrentVersion)
+        if (version <= currentVersion)
         {
             return null;
         }
         string notes = release.TryGetProperty("body", out JsonElement body) ? body.GetString()?.Trim() ?? "" : "";
-        // The workflow puts the setup instructions and license links before GitHub's changelog.
         const string changes = "## What's Changed";
         int heading = notes.IndexOf(changes, StringComparison.Ordinal);
-        if (heading >= 0 && (heading == 0 || notes.StartsWith("**Installer:**", StringComparison.Ordinal)))
+        if (heading >= 0 && (heading == 0 || notes.StartsWith("**", StringComparison.Ordinal)))
         {
             notes = notes[(heading + changes.Length)..].Trim();
             int link = notes.IndexOf("**Full Changelog**:", StringComparison.Ordinal);
@@ -79,33 +173,5 @@ internal static class UpdateChecker
             }
         }
         return new UpdateInfo(version, notes);
-    }
-
-    public static async Task<string> DownloadAsync(UpdateInfo update, string path, CancellationToken cancellation)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        timeout.CancelAfter(TimeSpan.FromMinutes(10));
-        string name = Path.GetFileName(path);
-        string url = $"{Releases}/download/{update.Tag}/";
-        string checksum = await Client.GetStringAsync(url + Path.ChangeExtension(name, ".sha256"), timeout.Token);
-        string hash = ParseChecksum(checksum, name);
-
-        using Stream source = await Client.GetStreamAsync(url + name, timeout.Token);
-        await using FileStream file = new(path, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-            81920, FileOptions.Asynchronous);
-        await source.CopyToAsync(file, timeout.Token);
-        // The helper verifies the hash on the same open file it installs.
-        return hash;
-    }
-
-    internal static string ParseChecksum(string checksum, string name)
-    {
-        string line = checksum.TrimEnd('\r', '\n');
-        if (line.Length != 66 + name.Length || !line.EndsWith("  " + name, StringComparison.Ordinal) ||
-            line.AsSpan(0, 64).ContainsAnyExcept("0123456789abcdefABCDEF"))
-        {
-            throw new InvalidDataException("The release checksum is missing or invalid.");
-        }
-        return line[..64];
     }
 }

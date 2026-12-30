@@ -1,5 +1,5 @@
 param(
-    [string]$OutputPath = (Join-Path $PSScriptRoot 'AirPlayServer.ico'),
+    [string]$OutputPath = (Join-Path $PSScriptRoot 'iCasting.ico'),
     [string]$PreviewPath = ''
 )
 

@@ -35,7 +35,7 @@ internal static class Firewall
     private const int ProfilePublic = 4;
     private const int DirectionInbound = 1;
     private const int ActionBlock = 0;
-    private const string RuleName = "AirPlay Server";
+    private const string RuleName = AppBranding.AppName;
     private const int ErrorCancelled = 1223;
     private const int TimeoutMs = 30000;
 
@@ -131,6 +131,81 @@ internal static class Firewall
             {
                 "advfirewall", "firewall", "add", "rule", $"name={RuleName}", "dir=in", "action=allow",
                 $"program={program}", "enable=yes", "profile=private,domain",
+            },
+            UseShellExecute = true,
+            Verb = "runas",
+            WindowStyle = ProcessWindowStyle.Hidden,
+            WorkingDirectory = Environment.SystemDirectory,
+        };
+        try
+        {
+            using Process? process = Process.Start(info);
+            if (process == null || !process.WaitForExit(TimeoutMs))
+            {
+                return FirewallChange.Failed;
+            }
+            return process.ExitCode == 0 ? FirewallChange.Added : FirewallChange.Failed;
+        }
+        catch (Win32Exception e) when (e.NativeErrorCode == ErrorCancelled)
+        {
+            return FirewallChange.Declined;
+        }
+        catch (Exception e) when (e is Win32Exception or InvalidOperationException)
+        {
+            return FirewallChange.Failed;
+        }
+    }
+
+    // Deletes existing inbound rules for this exe (including block rules left
+    // behind when Windows' first-run prompt was dismissed) and adds a clean
+    // allow rule for private and domain networks in a single UAC prompt.
+    public static FirewallChange RepairBlockAndAllow(string program)
+    {
+        if (program.Contains('"'))
+        {
+            return FirewallChange.Failed;
+        }
+        string netsh = Path.Combine(Environment.SystemDirectory, "netsh.exe");
+        string command =
+            $"/d /c \"\"{netsh}\" advfirewall firewall delete rule name=all dir=in program=\"{program}\" & " +
+            $"\"{netsh}\" advfirewall firewall add rule name=\"{RuleName}\" dir=in action=allow program=\"{program}\" enable=yes profile=private,domain\"";
+        ProcessStartInfo info = new(Path.Combine(Environment.SystemDirectory, "cmd.exe"), command)
+        {
+            UseShellExecute = true,
+            Verb = "runas",
+            WindowStyle = ProcessWindowStyle.Hidden,
+            WorkingDirectory = Environment.SystemDirectory,
+        };
+        try
+        {
+            using Process? process = Process.Start(info);
+            if (process == null || !process.WaitForExit(TimeoutMs))
+            {
+                return FirewallChange.Failed;
+            }
+            return process.ExitCode == 0 ? FirewallChange.Added : FirewallChange.Failed;
+        }
+        catch (Win32Exception e) when (e.NativeErrorCode == ErrorCancelled)
+        {
+            return FirewallChange.Declined;
+        }
+        catch (Exception e) when (e is Win32Exception or InvalidOperationException)
+        {
+            return FirewallChange.Failed;
+        }
+    }
+
+    // Changes the specified interface's Windows network category to Private.
+    // Needs administrator rights, so Windows shows a UAC prompt.
+    public static FirewallChange SetNetworkPrivate(int interfaceIndex)
+    {
+        string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+        ProcessStartInfo info = new(powershell)
+        {
+            ArgumentList =
+            {
+                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-Command", $"Set-NetConnectionProfile -InterfaceIndex {interfaceIndex} -NetworkCategory Private",
             },
             UseShellExecute = true,
             Verb = "runas",

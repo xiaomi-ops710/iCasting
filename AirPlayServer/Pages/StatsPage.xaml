@@ -1,0 +1,192 @@
+<UserControl x:Class="AirPlayServer.StatsPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:AirPlayServer"
+             FontFamily="{StaticResource AppFont}">
+    <UserControl.Resources>
+        <Style x:Key="Metric" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="21"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style x:Key="Chart" TargetType="local:Sparkline">
+            <Setter Property="Height" Value="48"/>
+            <Setter Property="Margin" Value="0,8,0,0"/>
+            <Setter Property="Stroke" Value="{DynamicResource AccentFillColorDefaultBrush}"/>
+            <Setter Property="GuideStroke" Value="{DynamicResource TextFillColorTertiaryBrush}"/>
+        </Style>
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel MaxWidth="980" Margin="32,24,32,28">
+            <TextBlock Text="統計・パフォーマンス" FontSize="26" FontWeight="SemiBold"/>
+            <TextBlock Text="映像・音声のリアルタイム受信状況と直近 30 秒の推移を表示します。"
+                       Style="{StaticResource Description}" FontSize="13" Margin="0,4,0,18"/>
+
+            <TextBlock Text="リアルタイム指標" Style="{StaticResource SectionHeader}" Margin="2,0,0,8"/>
+            <UniformGrid Columns="3">
+                <Border Style="{StaticResource Card}" Margin="0,0,6,6">
+                    <StackPanel>
+                        <TextBlock Text="送信元 FPS" Style="{StaticResource Description}"/>
+                        <TextBlock x:Name="SourceFpsText" Style="{StaticResource Metric}"/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Margin="3,0,3,6">
+                    <StackPanel>
+                        <TextBlock Text="表示 FPS" Style="{StaticResource Description}"/>
+                        <TextBlock x:Name="DisplayFpsText" Style="{StaticResource Metric}"/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Margin="6,0,0,6">
+                    <StackPanel>
+                        <TextBlock Text="フレーム時間" Style="{StaticResource Description}"/>
+                        <TextBlock x:Name="FrameTimeText" Style="{StaticResource Metric}"/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Margin="0,0,6,6">
+                    <StackPanel>
+                        <TextBlock Text="遅延" Style="{StaticResource Description}"/>
+                        <TextBlock x:Name="LatencyText" Style="{StaticResource Metric}"/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Margin="3,0,3,6">
+                    <StackPanel>
+                        <TextBlock Text="ビットレート" Style="{StaticResource Description}"/>
+                        <TextBlock x:Name="BitrateText" Style="{StaticResource Metric}"/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Margin="6,0,0,6">
+                    <StackPanel>
+                        <TextBlock Text="音声バッファ" Style="{StaticResource Description}"/>
+                        <TextBlock x:Name="BufferText" Style="{StaticResource Metric}"/>
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
+
+            <TextBlock Text="直近 30 秒" Style="{StaticResource SectionHeader}"/>
+            <UniformGrid Columns="2">
+                <Border Style="{StaticResource Card}" Margin="0,0,4,6">
+                    <StackPanel>
+                        <TextBlock Text="フレーム時間 · 0–33 ms" Style="{StaticResource Description}"/>
+                        <local:Sparkline x:Name="FrameTimeChart" Style="{StaticResource Chart}" Maximum="33" Guide="16.67"/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Margin="4,0,0,6">
+                    <StackPanel>
+                        <TextBlock Text="ビットレート · 0–50 Mbps" Style="{StaticResource Description}"/>
+                        <local:Sparkline x:Name="BitrateChart" Style="{StaticResource Chart}" Maximum="50"/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Margin="0,0,4,6">
+                    <StackPanel>
+                        <TextBlock Text="送信元 FPS · 0–80" Style="{StaticResource Description}"/>
+                        <local:Sparkline x:Name="SourceFpsChart" Style="{StaticResource Chart}" Maximum="80"/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Margin="4,0,0,6">
+                    <StackPanel>
+                        <TextBlock Text="表示 FPS · 0–80" Style="{StaticResource Description}"/>
+                        <local:Sparkline x:Name="DisplayFpsChart" Style="{StaticResource Chart}" Maximum="80"/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Margin="0,0,4,6">
+                    <StackPanel>
+                        <TextBlock Text="遅延 · 0–33 ms" Style="{StaticResource Description}"/>
+                        <local:Sparkline x:Name="LatencyChart" Style="{StaticResource Chart}" Maximum="33" Guide="16.67"/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource Card}" Margin="4,0,0,6">
+                    <StackPanel>
+                        <TextBlock Text="音声バッファ · 0–20 frames" Style="{StaticResource Description}"/>
+                        <local:Sparkline x:Name="AudioQueueChart" Style="{StaticResource Chart}" Maximum="20"/>
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
+
+            <UniformGrid Columns="2">
+                <StackPanel Margin="0,0,4,0">
+                    <TextBlock Text="セッション" Style="{StaticResource SectionHeader}"/>
+                    <Border Style="{StaticResource Card}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="84"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition/>
+                                <RowDefinition/>
+                                <RowDefinition/>
+                                <RowDefinition/>
+                                <RowDefinition/>
+                            </Grid.RowDefinitions>
+                            <TextBlock Grid.Row="0" Text="映像" Style="{StaticResource Description}" Margin="0,3"/>
+                            <TextBlock Grid.Row="0" Grid.Column="1" x:Name="VideoText" Margin="0,3" TextWrapping="Wrap"/>
+                            <TextBlock Grid.Row="1" Text="受信量" Style="{StaticResource Description}" Margin="0,3"/>
+                            <TextBlock Grid.Row="1" Grid.Column="1" x:Name="TransferredText" Margin="0,3"/>
+                            <TextBlock Grid.Row="2" Text="フレーム" Style="{StaticResource Description}" Margin="0,3"/>
+                            <TextBlock Grid.Row="2" Grid.Column="1" x:Name="FramesText" Margin="0,3" TextWrapping="Wrap"/>
+                            <TextBlock Grid.Row="3" Text="接続時間" Style="{StaticResource Description}" Margin="0,3"/>
+                            <TextBlock Grid.Row="3" Grid.Column="1" x:Name="UptimeText" Margin="0,3"/>
+                            <TextBlock Grid.Row="4" Text="受信機" Style="{StaticResource Description}" Margin="0,3"/>
+                            <TextBlock Grid.Row="4" Grid.Column="1" x:Name="ReceiverText" Margin="0,3"/>
+                        </Grid>
+                    </Border>
+                </StackPanel>
+                <StackPanel Margin="4,0,0,0">
+                    <TextBlock Text="描画" Style="{StaticResource SectionHeader}"/>
+                    <Border Style="{StaticResource Card}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="88"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition/>
+                                <RowDefinition/>
+                                <RowDefinition/>
+                                <RowDefinition/>
+                                <RowDefinition/>
+                            </Grid.RowDefinitions>
+                            <TextBlock Grid.Row="0" Text="レンダラー" Style="{StaticResource Description}" Margin="0,3"/>
+                            <TextBlock Grid.Row="0" Grid.Column="1" x:Name="RendererText" Margin="0,3"/>
+                            <TextBlock Grid.Row="1" Text="目標 FPS" Style="{StaticResource Description}" Margin="0,3"/>
+                            <TextBlock Grid.Row="1" Grid.Column="1" x:Name="TargetText" Margin="0,3"/>
+                            <TextBlock Grid.Row="2" Text="ズーム" Style="{StaticResource Description}" Margin="0,3"/>
+                            <TextBlock Grid.Row="2" Grid.Column="1" x:Name="ZoomText" Margin="0,3"/>
+                            <TextBlock Grid.Row="3" Text="回転" Style="{StaticResource Description}" Margin="0,3"/>
+                            <TextBlock Grid.Row="3" Grid.Column="1" x:Name="RotationText" Margin="0,3"/>
+                            <TextBlock Grid.Row="4" Text="配信用出力" Style="{StaticResource Description}" Margin="0,3"/>
+                            <TextBlock Grid.Row="4" Grid.Column="1" x:Name="CleanFeedText" Margin="0,3"/>
+                        </Grid>
+                    </Border>
+                </StackPanel>
+            </UniformGrid>
+
+            <TextBlock Text="音声" Style="{StaticResource SectionHeader}"/>
+            <Border Style="{StaticResource Card}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="96"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="88"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition/>
+                        <RowDefinition/>
+                        <RowDefinition/>
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Text="サンプルレート" Style="{StaticResource Description}" Margin="0,3"/>
+                    <TextBlock Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="3" x:Name="SampleRateText" Margin="0,3"/>
+                    <TextBlock Grid.Row="1" Text="送信側音量" Style="{StaticResource Description}" Margin="0,3"/>
+                    <TextBlock Grid.Row="1" Grid.Column="1" x:Name="SenderVolumeText" Margin="0,3"/>
+                    <TextBlock Grid.Row="1" Grid.Column="2" Text="入力レベル" Style="{StaticResource Description}" Margin="0,3"/>
+                    <TextBlock Grid.Row="1" Grid.Column="3" x:Name="InputLevelText" Margin="0,3"/>
+                    <TextBlock Grid.Row="2" Text="アンダーラン" Style="{StaticResource Description}" Margin="0,3"/>
+                    <TextBlock Grid.Row="2" Grid.Column="1" x:Name="UnderrunsText" Margin="0,3"/>
+                    <TextBlock Grid.Row="2" Grid.Column="2" Text="ドロップ" Style="{StaticResource Description}" Margin="0,3"/>
+                    <TextBlock Grid.Row="2" Grid.Column="3" x:Name="AudioDroppedText" Margin="0,3"/>
+                </Grid>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

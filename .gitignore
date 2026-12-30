@@ -144,3 +144,5 @@ out/
 
 # Inno Setup output when compiled locally without /O
 installer/Output/
+
+dist/

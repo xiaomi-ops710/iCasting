@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using Microsoft.Win32;
 
 namespace AirPlayServer;
 
@@ -195,6 +196,53 @@ internal static unsafe partial class Win32
         int x = Math.Max(left, Math.Min(rect.Left, right - rect.Width));
         int y = Math.Max(top, Math.Min(rect.Top, bottom - rect.Height));
         SetWindowPos(window, 0, x, y, 0, 0, SwpNoSize | SwpNoZOrder | SwpNoActivate);
+    }
+
+    private const int DwmwaUseImmersiveDarkMode = 20;
+    private const int DwmwaSystemBackdropType = 38;
+    private const int DwmsbtMainWindow = 2;
+
+    [LibraryImport("dwmapi.dll")]
+    private static partial int DwmSetWindowAttribute(nint window, int attribute, ref int value, int size);
+
+    public static bool IsSystemDarkMode()
+    {
+        try
+        {
+            object? value = Registry.GetValue(
+                @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                "AppsUseLightTheme", 1);
+            return value is int light && light == 0;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    // Applies Windows 11 dark/light title bar sync and optional Mica backdrop.
+    // Safe no-op on older Windows versions.
+    public static void ApplyModernWindowFrame(nint window, bool applyMica, bool? forceDark = null)
+    {
+        if (window == 0)
+        {
+            return;
+        }
+        try
+        {
+            int dark = (forceDark ?? IsSystemDarkMode()) ? 1 : 0;
+            _ = DwmSetWindowAttribute(window, DwmwaUseImmersiveDarkMode, ref dark, sizeof(int));
+
+            if (applyMica && Environment.OSVersion.Version.Build >= 22621)
+            {
+                int backdrop = DwmsbtMainWindow;
+                _ = DwmSetWindowAttribute(window, DwmwaSystemBackdropType, ref backdrop, sizeof(int));
+            }
+        }
+        catch (Exception)
+        {
+            // Ignore on unsupported OS / desktop compositions.
+        }
     }
 
     // For a dialog that can be resized but, like any dialog, has no Minimize

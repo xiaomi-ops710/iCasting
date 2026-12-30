@@ -1,34 +1,39 @@
 <Window x:Class="AirPlayServer.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="AirPlay Server" Width="960" Height="600" MinWidth="560" MinHeight="420"
+        xmlns:local="clr-namespace:AirPlayServer"
+        Title="iCasting" Icon="pack://application:,,,/iCasting.ico" Width="1160" Height="740" MinWidth="640" MinHeight="500"
         WindowStartupLocation="CenterScreen"
-        Closing="Window_Closing" KeyDown="Window_KeyDown">
+        FontFamily="{StaticResource AppFont}"
+        Closing="Window_Closing" PreviewKeyDown="Window_PreviewKeyDown" Activated="Window_Activated"
+        SizeChanged="Window_SizeChanged">
     <DockPanel>
+        <!-- PiP モードのドラッグ用トップバー -->
         <DockPanel x:Name="PipBar" DockPanel.Dock="Top" Height="32" Visibility="Collapsed"
                    Background="{DynamicResource LayerFillColorDefaultBrush}"
                    MouseLeftButtonDown="PipBar_MouseLeftButtonDown">
             <Button DockPanel.Dock="Right" Margin="4" Padding="8,0" Click="ExitPip_Click"
-                    AutomationProperties.Name="Leave picture in picture"
-                    ToolTip="Restore the normal receiver window (P)">
+                    AutomationProperties.Name="ピクチャー イン ピクチャーを終了"
+                    ToolTip="通常ウィンドウに戻す (P)">
                 <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE73F;" FontSize="12"/>
             </Button>
-            <TextBlock Text="AirPlay Server" VerticalAlignment="Center" Margin="12,0" FontSize="12"
+            <TextBlock x:Name="PipTitleText" Text="iCasting" VerticalAlignment="Center" Margin="12,0" FontSize="12"
                        Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
         </DockPanel>
 
-        <!-- Below the video: WPF cannot draw over the native window. -->
+        <!-- URL 動画ストリーミング時の下部コントロールバー -->
         <Border x:Name="StreamBar" DockPanel.Dock="Bottom" Visibility="Collapsed" Padding="12,8"
                 Background="{DynamicResource LayerFillColorDefaultBrush}"
                 BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                    <Button Click="Fullscreen_Click" Padding="10,6" AutomationProperties.Name="Fullscreen"
-                            ToolTip="Fullscreen (F or double-click)">
+                    <Button Click="Fullscreen_Click" Padding="10,6"
+                            AutomationProperties.Name="フルスクリーン"
+                            ToolTip="フルスクリーン (F / ダブルクリック)">
                         <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE740;"/>
                     </Button>
                     <Button Click="Disconnect_Click" Padding="10,6" Margin="8,0,0,0"
-                            AutomationProperties.Name="Stop the video" ToolTip="Stop the video">
+                            AutomationProperties.Name="再生を停止" ToolTip="再生を停止">
                         <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE71A;"/>
                     </Button>
                 </StackPanel>
@@ -39,301 +44,577 @@
                 <Slider x:Name="StreamVolumeSlider" Minimum="0" Maximum="100" IsSnapToTickEnabled="True"
                         TickFrequency="1" ValueChanged="Volume_ValueChanged" VerticalAlignment="Center"
                         MaxWidth="240" HorizontalAlignment="Stretch"
-                        AutomationProperties.Name="Volume on this PC" ToolTip="Playback volume on this PC"/>
+                        AutomationProperties.Name="PC の音量" ToolTip="この PC での再生音量"/>
             </DockPanel>
         </Border>
 
-        <Border x:Name="ControlsPanel" DockPanel.Dock="Right" Width="320" Visibility="Collapsed" ClipToBounds="True"
+        <!-- Windows セキュリティ風: 左折りたたみ可能ナビゲーションバー（スライド伸縮＋縦インジケーターバー） -->
+        <Border x:Name="NavRail" DockPanel.Dock="Left" Width="236" ClipToBounds="True"
                 Background="{DynamicResource LayerFillColorDefaultBrush}"
-                BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="1,0,0,0">
-            <ScrollViewer Width="319" HorizontalAlignment="Left" VerticalScrollBarVisibility="Auto">
-                <StackPanel Margin="16">
-                    <DockPanel>
-                        <Button DockPanel.Dock="Right" VerticalAlignment="Center" Padding="8,6"
-                                Click="HideControls_Click" AutomationProperties.Name="Hide controls"
-                                ToolTip="Hide controls (H)">
-                            <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE76C;" FontSize="12"/>
+                BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,1,0">
+            <Grid x:Name="NavRailGrid">
+                <DockPanel>
+                    <!-- 上部 ≡ トグル -->
+                    <StackPanel DockPanel.Dock="Top" Margin="0,4,0,4">
+                        <Button x:Name="NavToggleButton" Style="{StaticResource NavExpandButton}"
+                                Click="NavToggle_Click"
+                                AutomationProperties.Name="ナビゲーションメニューの開閉"
+                                ToolTip="メニューを展開 / 折りたたみ">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE700;" FontSize="15"
+                                           Width="36" TextAlignment="Center" VerticalAlignment="Center"/>
+                            </StackPanel>
                         </Button>
-                        <TextBlock x:Name="SessionText" FontSize="20" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
-                                   VerticalAlignment="Center" Margin="0,0,8,0"/>
-                    </DockPanel>
-                    <TextBlock x:Name="StatsText" Style="{StaticResource Description}" Margin="0,2,0,0"/>
-                    <TextBlock x:Name="DroppedText" Style="{StaticResource Warning}" Visibility="Collapsed"/>
 
-                    <TextBlock Text="View" Style="{StaticResource SectionHeader}"/>
-                    <Border Style="{StaticResource Card}">
-                        <StackPanel>
-                            <DockPanel>
-                                <TextBlock x:Name="ViewText" DockPanel.Dock="Right" Style="{StaticResource Description}"
+                        <!-- ミラーリング中に別ページを開いている時の「映像に戻る」 -->
+                        <Button x:Name="ReturnToVideoNavButton" Visibility="Collapsed"
+                                Height="38" Margin="6,2,6,6" Padding="0" Cursor="Hand"
+                                Background="{DynamicResource SubtleFillColorSecondaryBrush}"
+                                BorderBrush="{DynamicResource SystemFillColorSuccessBrush}" BorderThickness="1"
+                                HorizontalContentAlignment="Left" Click="ReturnToVideo_Click"
+                                ToolTip="ミラーリング映像に戻る">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <Border Background="{TemplateBinding Background}"
+                                            BorderBrush="{TemplateBinding BorderBrush}"
+                                            BorderThickness="{TemplateBinding BorderThickness}"
+                                            CornerRadius="5">
+                                        <ContentPresenter VerticalAlignment="Center"/>
+                                    </Border>
+                                </ControlTemplate>
+                            </Button.Template>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Grid Width="36">
+                                    <Ellipse Width="9" Height="9" Fill="{DynamicResource SystemFillColorSuccessBrush}"
+                                             HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Grid>
+                                <TextBlock x:Name="NavReturnLabel" Text="映像に戻る" FontSize="13" FontWeight="SemiBold"
                                            VerticalAlignment="Center"/>
-                                <TextBlock Text="Zoom and rotation" VerticalAlignment="Center"/>
-                            </DockPanel>
-                            <UniformGrid Columns="2" Margin="0,12,0,0">
-                                <Button Margin="0,0,4,0" HorizontalAlignment="Stretch" Click="Rotate_Click"
-                                        AutomationProperties.Name="Rotate" ToolTip="Rotate the stream clockwise (R)">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE7AD;" VerticalAlignment="Center"/>
-                                        <TextBlock Text="Rotate" Margin="8,0,0,0"/>
-                                    </StackPanel>
-                                </Button>
-                                <Button x:Name="ResetViewButton" Margin="4,0,0,0" HorizontalAlignment="Stretch"
-                                        Click="ResetView_Click" AutomationProperties.Name="Reset zoom and rotation"
-                                        ToolTip="Return to fit-to-window at 0 degrees">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE72C;" VerticalAlignment="Center"/>
-                                        <TextBlock Text="Reset" Margin="8,0,0,0"/>
-                                    </StackPanel>
-                                </Button>
-                            </UniformGrid>
-                        </StackPanel>
-                    </Border>
-                    <Border Style="{StaticResource Card}">
-                        <DockPanel>
-                            <Button DockPanel.Dock="Right" Content="Open" Click="Pip_Click" VerticalAlignment="Center"
-                                    AutomationProperties.Name="Open picture in picture"/>
-                            <StackPanel Margin="0,0,12,0">
-                                <TextBlock Text="Picture in picture"/>
-                                <TextBlock Text="Compact video window above other apps (P)" Style="{StaticResource Description}"/>
                             </StackPanel>
-                        </DockPanel>
-                    </Border>
-                    <Border Style="{StaticResource Card}">
-                        <StackPanel>
-                            <DockPanel>
-                                <CheckBox x:Name="PrivacyToggle" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}"
-                                          VerticalAlignment="Center" Click="Privacy_Click"
-                                          AutomationProperties.Name="Hide from screen capture"/>
-                                <StackPanel Margin="0,0,12,0">
-                                    <TextBlock Text="Hide from screen capture" TextWrapping="Wrap"/>
-                                    <TextBlock Text="Stays visible here; screen capture sees nothing and the clean feed goes black (Ctrl+Shift+H)"
-                                               Style="{StaticResource Description}"/>
-                                </StackPanel>
-                            </DockPanel>
-                            <TextBlock x:Name="ExclusionWarning" Text="Windows cannot hide this window from screen capture."
-                                       Style="{StaticResource Warning}" Margin="0,8,0,0" Visibility="Collapsed"/>
-                        </StackPanel>
-                    </Border>
+                        </Button>
+                    </StackPanel>
 
-                    <TextBlock Text="Screen Cast" Style="{StaticResource SectionHeader}"/>
-                    <Border Style="{StaticResource Card}">
-                        <StackPanel>
-                            <DockPanel>
-                                <CheckBox x:Name="ScreenCastCheck" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}"
-                                          VerticalAlignment="Center" Click="ScreenCast_Click"
-                                          AutomationProperties.Name="Screen Cast mode"/>
-                                <StackPanel Margin="0,0,12,0">
-                                    <TextBlock Text="Screen Cast mode"/>
-                                    <TextBlock Text="Exposes a clean video source for OBS and Discord" Style="{StaticResource Description}"/>
-                                </StackPanel>
-                            </DockPanel>
-                            <StackPanel x:Name="ScreenCastOptions" Margin="0,12,0,0">
-                                <DockPanel Margin="0,0,0,8">
-                                    <CheckBox x:Name="HideInterfaceCheck" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}"
-                                              VerticalAlignment="Center" Click="ScreenCast_Click"
-                                              AutomationProperties.Name="Hide interface from screen capture"/>
-                                    <TextBlock Text="Hide interface from screen capture" VerticalAlignment="Center"
-                                               TextWrapping="Wrap" Margin="0,0,12,0"
-                                               ToolTip="Hides this receiver window from screen capture, such as Display Capture in OBS; use the clean feed source there"/>
-                                </DockPanel>
-                                <DockPanel Margin="0,0,0,8">
-                                    <CheckBox x:Name="CropCheck" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}"
-                                              VerticalAlignment="Center" Click="ScreenCast_Click"
-                                              AutomationProperties.Name="Crop clean feed to video"/>
-                                    <TextBlock Text="Crop clean feed to video" VerticalAlignment="Center"
-                                               TextWrapping="Wrap" Margin="0,0,12,0"
-                                               ToolTip="Removes letterboxing and pillarboxing from the clean OBS feed"/>
-                                </DockPanel>
-                                <TextBlock Text="Share source: AirPlay Receiver - Clean Feed" Style="{StaticResource Description}"
-                                           ToolTip="Select this source in OBS Window Capture or Discord's Applications picker"/>
-                                <TextBlock x:Name="CleanFeedWaitingText" Text="Clean feed is waiting for its renderer to start"
-                                           Style="{StaticResource Warning}" Visibility="Collapsed"/>
-                                <TextBlock x:Name="CaptureProtectionText"
-                                           Text="Windows cannot hide this window from screen capture."
-                                           Style="{StaticResource Warning}" Visibility="Collapsed"/>
+                    <!-- 下部固定: 設定 -->
+                    <RadioButton x:Name="NavSettings" DockPanel.Dock="Bottom" GroupName="MainNav"
+                                 Style="{StaticResource NavItemRadioButton}" Margin="6,4,6,8"
+                                 Tag="Settings" Click="NavItem_Click" MouseEnter="NavSettings_MouseEnter"
+                                 ToolTip="設定">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="NavSettingsIcon" FontFamily="{StaticResource IconFont}" Text="&#xE713;" FontSize="15"
+                                       Width="36" TextAlignment="Center" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="NavSettingsLabel" Text="設定" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+
+                    <!-- 上部メインナビ項目 -->
+                    <StackPanel Margin="0,2,0,0">
+                        <RadioButton x:Name="NavHome" GroupName="MainNav" IsChecked="True"
+                                     Style="{StaticResource NavItemRadioButton}"
+                                     Tag="Home" Click="NavItem_Click" ToolTip="ホーム">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock x:Name="NavHomeIcon" FontFamily="{StaticResource IconFont}" Text="&#xE80F;" FontSize="15"
+                                           Width="36" TextAlignment="Center" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="NavHomeLabel" Text="ホーム" VerticalAlignment="Center"/>
                             </StackPanel>
-                        </StackPanel>
-                    </Border>
+                        </RadioButton>
 
-                    <TextBlock Text="Playback" Style="{StaticResource SectionHeader}"/>
-                    <Border Style="{StaticResource Card}">
-                        <StackPanel>
-                            <TextBlock Text="Quality"/>
-                            <!-- Each tooltip is also shown below the box while its item is selected. -->
-                            <ComboBox x:Name="QualityCombo" Margin="0,8,0,0" HorizontalAlignment="Stretch"
-                                      AutomationProperties.Name="Quality" SelectionChanged="Quality_SelectionChanged">
-                                <ComboBoxItem Content="30 fps" ToolTip="Shows at most 30 frames per second."/>
-                                <ComboBoxItem Content="60 fps" ToolTip="Shows up to 60 frames per second at an even pace."/>
-                                <ComboBoxItem Content="Lowest latency"
-                                              ToolTip="Shows every frame as soon as it arrives. Motion can judder on uneven Wi-Fi."/>
-                            </ComboBox>
-                            <TextBlock Style="{StaticResource Description}" Margin="0,8,0,0"
-                                       Text="{Binding SelectedItem.ToolTip, ElementName=QualityCombo}"/>
-                        </StackPanel>
-                    </Border>
-                    <Border Style="{StaticResource Card}">
-                        <StackPanel>
-                            <DockPanel>
-                                <TextBlock x:Name="VolumeText" DockPanel.Dock="Right" Style="{StaticResource Description}"
-                                           VerticalAlignment="Center"/>
-                                <TextBlock Text="Output volume"/>
-                            </DockPanel>
-                            <DockPanel Margin="0,8,0,0">
-                                <TextBlock DockPanel.Dock="Left" FontFamily="{StaticResource IconFont}" Text="&#xE767;"
-                                           VerticalAlignment="Center" Margin="0,0,12,0"/>
-                                <Slider x:Name="VolumeSlider" Minimum="0" Maximum="100" IsSnapToTickEnabled="True"
-                                        TickFrequency="1" ValueChanged="Volume_ValueChanged" VerticalAlignment="Center"
-                                        AutomationProperties.Name="Output volume" ToolTip="Playback volume on this PC"/>
-                            </DockPanel>
-                            <TextBlock x:Name="AudioText" Style="{StaticResource Description}" Margin="0,4,0,0"/>
-                        </StackPanel>
-                    </Border>
-                </StackPanel>
-            </ScrollViewer>
+                        <RadioButton x:Name="NavDiagnostics" GroupName="MainNav"
+                                     Style="{StaticResource NavItemRadioButton}"
+                                     Tag="Diagnostics" Click="NavItem_Click" ToolTip="環境チェック">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Grid Width="36" Height="24">
+                                    <TextBlock x:Name="NavDiagnosticsIcon" FontFamily="{StaticResource IconFont}" Text="&#xEA18;" FontSize="15"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    <Ellipse x:Name="NavDiagnosticsDot" Width="8" Height="8"
+                                             HorizontalAlignment="Right" VerticalAlignment="Top"
+                                             Margin="0,1,5,0" Visibility="Collapsed"
+                                             Stroke="{DynamicResource LayerFillColorDefaultBrush}" StrokeThickness="1.2"/>
+                                </Grid>
+                                <TextBlock x:Name="NavDiagnosticsLabel" Text="環境チェック" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </RadioButton>
+
+                        <RadioButton x:Name="NavHistory" GroupName="MainNav"
+                                     Style="{StaticResource NavItemRadioButton}"
+                                     Tag="History" Click="NavItem_Click" ToolTip="接続履歴">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock x:Name="NavHistoryIcon" FontFamily="{StaticResource IconFont}" Text="&#xE81C;" FontSize="15"
+                                           Width="36" TextAlignment="Center" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="NavHistoryLabel" Text="接続履歴" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </RadioButton>
+
+                        <RadioButton x:Name="NavShortcuts" GroupName="MainNav"
+                                     Style="{StaticResource NavItemRadioButton}"
+                                     Tag="Shortcuts" Click="NavItem_Click" ToolTip="ショートカット">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock x:Name="NavShortcutsIcon" FontFamily="{StaticResource IconFont}" Text="&#xE765;" FontSize="15"
+                                           Width="36" TextAlignment="Center" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="NavShortcutsLabel" Text="ショートカット" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </RadioButton>
+
+                        <RadioButton x:Name="NavStats" GroupName="MainNav"
+                                     Style="{StaticResource NavItemRadioButton}"
+                                     Tag="Stats" Click="NavItem_Click" ToolTip="統計 (F1)">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock x:Name="NavStatsIcon" FontFamily="{StaticResource IconFont}" Text="&#xE9D2;" FontSize="15"
+                                           Width="36" TextAlignment="Center" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="NavStatsLabel" Text="統計" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </RadioButton>
+                    </StackPanel>
+                </DockPanel>
+
+                <!-- 選択タブへ滑らかに縦スライドする青インジケーターバー -->
+                <Border x:Name="NavActiveIndicator" Width="3" Height="16" CornerRadius="1.5"
+                        HorizontalAlignment="Left" VerticalAlignment="Top" Margin="7,0,0,0"
+                        IsHitTestVisible="False"
+                        Background="{DynamicResource AccentFillColorDefaultBrush}">
+                    <Border.RenderTransform>
+                        <TranslateTransform x:Name="NavIndicatorTransform" Y="0"/>
+                    </Border.RenderTransform>
+                </Border>
+            </Grid>
         </Border>
 
-        <Border x:Name="ShowControlsStrip" DockPanel.Dock="Right" Width="44" Visibility="Collapsed"
+        <!-- 映像表示時の右サイドバー（幅 292px・上部固定ヘッダー / 中央スクロール / 下部固定フッター） -->
+        <Border x:Name="ControlsPanel" DockPanel.Dock="Right" Width="292" Visibility="Collapsed" ClipToBounds="True"
                 Background="{DynamicResource LayerFillColorDefaultBrush}"
                 BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="1,0,0,0">
-            <Button VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,16,0,0" Padding="8,6"
-                    Click="ShowControls_Click" AutomationProperties.Name="Show controls" ToolTip="Show controls (H)">
-                <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE76B;" FontSize="12"/>
+            <DockPanel Width="291" HorizontalAlignment="Left">
+                <!-- 上部固定ヘッダー -->
+                <Border DockPanel.Dock="Top" Padding="14,12,12,10"
+                        BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                        BorderThickness="0,0,0,1">
+                    <StackPanel>
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Style="{StaticResource CompactIconButton}"
+                                    Padding="7,5" Margin="8,0,0,0" Click="HideControls_Click"
+                                    AutomationProperties.Name="コントロールを折りたたむ"
+                                    ToolTip="サイドバーを折りたたむ (H)">
+                                <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE76C;" FontSize="11"/>
+                            </Button>
+                            <Border x:Name="FreezeStatusBadge" DockPanel.Dock="Right" Visibility="Collapsed"
+                                    Style="{StaticResource StatusPill}" Padding="7,1" Margin="6,0,0,0"
+                                    BorderBrush="{DynamicResource SystemFillColorCautionBrush}" VerticalAlignment="Center">
+                                <TextBlock Text="一時停止中" FontSize="10" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource SystemFillColorCautionBrush}"/>
+                            </Border>
+                            <TextBlock x:Name="SessionText" FontSize="15" FontWeight="SemiBold"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <TextBlock x:Name="StatsText" Style="{StaticResource Description}" FontSize="11.5" Margin="0,4,0,0"/>
+                        <TextBlock x:Name="DroppedText" Style="{StaticResource Warning}" FontSize="11" Margin="0,2,0,0"
+                                   Visibility="Collapsed"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- 下部固定フッター -->
+                <Border DockPanel.Dock="Bottom" Padding="12,10,12,12"
+                        Background="{DynamicResource LayerFillColorDefaultBrush}"
+                        BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}"
+                        BorderThickness="0,1,0,0">
+                    <StackPanel>
+                        <Border x:Name="ScreenshotBanner" Visibility="Collapsed" Margin="0,0,0,8"
+                                Padding="10,7" CornerRadius="7"
+                                Background="{DynamicResource SubtleFillColorSecondaryBrush}"
+                                BorderBrush="{DynamicResource SystemFillColorSuccessBrush}" BorderThickness="1">
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Padding="8,2" FontSize="11"
+                                        Click="OpenScreenshotFolder_Click" Content="フォルダを開く"/>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,0">
+                                    <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE73E;" FontSize="12"
+                                               Foreground="{DynamicResource SystemFillColorSuccessBrush}"
+                                               VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBlock x:Name="ScreenshotBannerText" Text="保存しました" FontSize="11.5"
+                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
+
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Style="{StaticResource CompactIconButton}"
+                                    Padding="10,9" Margin="6,0,0,0" Click="OpenShortcutsPage_Click"
+                                    AutomationProperties.Name="ショートカットキー一覧"
+                                    ToolTip="ショートカットキー一覧">
+                                <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE897;" FontSize="13"/>
+                            </Button>
+                            <Button Style="{StaticResource DangerButton}" Click="Disconnect_Click"
+                                    HorizontalAlignment="Stretch"
+                                    AutomationProperties.Name="接続を切断"
+                                    ToolTip="このデバイスとのミラーリングを終了">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE711;" FontSize="12"
+                                               VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <TextBlock Text="接続を切断" VerticalAlignment="Center"/>
+                                    <Border x:Name="DisconnectKeyBadge" Visibility="Collapsed"
+                                            Background="#33FFFFFF" CornerRadius="4" Padding="5,1"
+                                            Margin="8,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock x:Name="DisconnectKeyText" FontSize="9.5" Foreground="White"/>
+                                    </Border>
+                                </StackPanel>
+                            </Button>
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 中央スクロール領域 -->
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="12,12,12,12">
+                        <!-- 映像の一時停止（フリーズ） -->
+                        <ToggleButton x:Name="FreezeToggle" Style="{StaticResource SidebarActionToggleButton}"
+                                      Click="Freeze_Click"
+                                      AutomationProperties.Name="映像を一時停止"
+                                      ToolTip="通信を切らずに表示中のフレームをその場で止めます">
+                            <DockPanel>
+                                <Border x:Name="FreezeKeyBadge" DockPanel.Dock="Right" Style="{StaticResource KeyCapBadge}">
+                                    <TextBlock x:Name="FreezeKeyText" Text="K" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                </Border>
+                                <TextBlock x:Name="FreezeIcon" DockPanel.Dock="Left" FontFamily="{StaticResource IconFont}"
+                                           Text="&#xE769;" FontSize="14" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="FreezeButtonText" Text="映像を一時停止" FontSize="12.5"
+                                           VerticalAlignment="Center" Margin="6,0,4,0"/>
+                            </DockPanel>
+                        </ToggleButton>
+                        <DockPanel Margin="4,0,2,8">
+                            <CheckBox x:Name="FreezeMuteAudioCheck" DockPanel.Dock="Right"
+                                      Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center"
+                                      Click="FreezeMuteAudio_Click"
+                                      AutomationProperties.Name="一時停止中は音声をミュート"/>
+                            <TextBlock Text="一時停止中は音声をミュート" Style="{StaticResource Description}"
+                                       FontSize="11" VerticalAlignment="Center"/>
+                        </DockPanel>
+
+                        <Button Style="{StaticResource SidebarActionButton}" Click="Rotate_Click"
+                                AutomationProperties.Name="90度回転" ToolTip="映像を右に 90° 回転">
+                            <DockPanel>
+                                <Border x:Name="RotateKeyBadge" DockPanel.Dock="Right" Style="{StaticResource KeyCapBadge}">
+                                    <TextBlock x:Name="RotateKeyText" Text="R" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                </Border>
+                                <TextBlock DockPanel.Dock="Left" FontFamily="{StaticResource IconFont}" Text="&#xE7AD;"
+                                           FontSize="14" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Text="90° 回転" FontSize="12.5" VerticalAlignment="Center" Margin="6,0,4,0"/>
+                            </DockPanel>
+                        </Button>
+
+                        <Button x:Name="ResetViewButton" Style="{StaticResource SidebarActionButton}" Click="ResetView_Click"
+                                AutomationProperties.Name="ズーム・回転をリセット" ToolTip="表示倍率と回転を初期状態に戻す">
+                            <DockPanel>
+                                <Border x:Name="ResetViewKeyBadge" DockPanel.Dock="Right" Style="{StaticResource KeyCapBadge}" Visibility="Collapsed">
+                                    <TextBlock x:Name="ResetViewKeyText" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                </Border>
+                                <TextBlock DockPanel.Dock="Left" FontFamily="{StaticResource IconFont}" Text="&#xE72C;"
+                                           FontSize="14" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Text="ズーム・回転をリセット" FontSize="12.5" VerticalAlignment="Center" Margin="6,0,4,0"/>
+                            </DockPanel>
+                        </Button>
+
+                        <Button Style="{StaticResource SidebarActionButton}" Click="FitVideo_Click"
+                                AutomationProperties.Name="映像比率に合わせる"
+                                ToolTip="ウィンドウを映像の縦横比にぴったり合わせて黒帯を解消します">
+                            <DockPanel>
+                                <Border x:Name="FitVideoKeyBadge" DockPanel.Dock="Right" Style="{StaticResource KeyCapBadge}" Visibility="Collapsed">
+                                    <TextBlock x:Name="FitVideoKeyText" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                </Border>
+                                <TextBlock DockPanel.Dock="Left" FontFamily="{StaticResource IconFont}" Text="&#xE9A6;"
+                                           FontSize="14" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Text="映像比率に合わせる" FontSize="12.5" VerticalAlignment="Center" Margin="6,0,4,0"/>
+                            </DockPanel>
+                        </Button>
+
+                        <!-- ウィンドウ比率・サイズプリセット -->
+                        <UniformGrid Columns="4" Margin="0,0,0,6">
+                            <Button Content="iPhone縦" FontSize="10.5" Padding="2,5" Margin="0,0,2,0"
+                                    Click="PresetIphonePortrait_Click" ToolTip="縦長 9:19.5 にリサイズ"/>
+                            <Button Content="iPad横" FontSize="10.5" Padding="2,5" Margin="2,0,2,0"
+                                    Click="PresetIpadLandscape_Click" ToolTip="4:3 にリサイズ"/>
+                            <Button Content="16:9" FontSize="10.5" Padding="2,5" Margin="2,0,2,0"
+                                    Click="Preset16x9_Click" ToolTip="16:9 にリサイズ"/>
+                            <Button Content="等倍" FontSize="10.5" Padding="2,5" Margin="2,0,0,0"
+                                    Click="Preset1To1_Click" ToolTip="映像の元解像度（等倍）にリサイズ"/>
+                        </UniformGrid>
+
+                        <Button Style="{StaticResource SidebarActionButton}" Click="Pip_Click"
+                                AutomationProperties.Name="ピクチャー イン ピクチャー" ToolTip="小窓で最前面表示">
+                            <DockPanel>
+                                <Border x:Name="PipKeyBadge" DockPanel.Dock="Right" Style="{StaticResource KeyCapBadge}">
+                                    <TextBlock x:Name="PipKeyText" Text="P" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                </Border>
+                                <TextBlock DockPanel.Dock="Left" FontFamily="{StaticResource IconFont}" Text="&#xEE49;"
+                                           FontSize="14" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Text="ピクチャー イン ピクチャー" FontSize="12.5" VerticalAlignment="Center" Margin="6,0,4,0"/>
+                            </DockPanel>
+                        </Button>
+
+                        <Button Style="{StaticResource SidebarActionButton}" Click="Fullscreen_Click"
+                                AutomationProperties.Name="フルスクリーン" ToolTip="枠なしフルスクリーンで表示">
+                            <DockPanel>
+                                <Border x:Name="FullscreenKeyBadge" DockPanel.Dock="Right" Style="{StaticResource KeyCapBadge}">
+                                    <TextBlock x:Name="FullscreenKeyText" Text="F" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                </Border>
+                                <TextBlock DockPanel.Dock="Left" FontFamily="{StaticResource IconFont}" Text="&#xE740;"
+                                           FontSize="14" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Text="フルスクリーン" FontSize="12.5" VerticalAlignment="Center" Margin="6,0,4,0"/>
+                            </DockPanel>
+                        </Button>
+
+                        <ToggleButton x:Name="AlwaysOnTopToggle" Style="{StaticResource SidebarActionToggleButton}"
+                                      Click="AlwaysOnTop_Click"
+                                      AutomationProperties.Name="最前面に固定"
+                                      ToolTip="このウィンドウを常に他のアプリの手前に表示">
+                            <DockPanel>
+                                <Border x:Name="AlwaysOnTopKeyBadge" DockPanel.Dock="Right" Style="{StaticResource KeyCapBadge}" Visibility="Collapsed">
+                                    <TextBlock x:Name="AlwaysOnTopKeyText" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                </Border>
+                                <TextBlock DockPanel.Dock="Left" FontFamily="{StaticResource IconFont}" Text="&#xE718;"
+                                           FontSize="14" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Text="最前面に固定" FontSize="12.5" VerticalAlignment="Center" Margin="6,0,4,0"/>
+                            </DockPanel>
+                        </ToggleButton>
+
+                        <ToggleButton x:Name="PrivacyToggle" Style="{StaticResource SidebarActionToggleButton}"
+                                      Click="Privacy_Click"
+                                      AutomationProperties.Name="画面録画から隠す"
+                                      ToolTip="画面共有・録画アプリからこの映像を隠します">
+                            <DockPanel>
+                                <Border x:Name="PrivacyKeyBadge" DockPanel.Dock="Right" Style="{StaticResource KeyCapBadge}">
+                                    <TextBlock x:Name="PrivacyKeyText" Text="Ctrl+Shift+H" FontSize="9.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                </Border>
+                                <TextBlock DockPanel.Dock="Left" FontFamily="{StaticResource IconFont}" Text="&#xED1A;"
+                                           FontSize="14" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Text="画面録画から隠す" FontSize="12.5" VerticalAlignment="Center" Margin="6,0,4,0"/>
+                            </DockPanel>
+                        </ToggleButton>
+
+                        <Button x:Name="ScreenshotButton" Style="{StaticResource SidebarActionButton}"
+                                Click="Screenshot_Click"
+                                AutomationProperties.Name="スクリーンショットを保存"
+                                ToolTip="ピクチャフォルダに高画質 PNG で即保存します">
+                            <DockPanel>
+                                <Border x:Name="ScreenshotKeyBadge" DockPanel.Dock="Right" Style="{StaticResource KeyCapBadge}">
+                                    <TextBlock x:Name="ScreenshotKeyText" Text="Ctrl+S" FontSize="10" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                </Border>
+                                <TextBlock DockPanel.Dock="Left" FontFamily="{StaticResource IconFont}" Text="&#xE722;"
+                                           FontSize="14" Width="22" VerticalAlignment="Center"/>
+                                <TextBlock Text="スクリーンショット保存" FontSize="12.5" VerticalAlignment="Center" Margin="6,0,4,0"/>
+                            </DockPanel>
+                        </Button>
+
+                        <Border Padding="10,7" Margin="0,2,0,8" CornerRadius="6"
+                                Background="{DynamicResource SubtleFillColorSecondaryBrush}">
+                            <StackPanel>
+                                <DockPanel>
+                                    <TextBlock x:Name="ViewText" DockPanel.Dock="Right" FontSize="11.5" FontWeight="SemiBold"/>
+                                    <TextBlock Text="現在の表示倍率・回転" Style="{StaticResource Description}" FontSize="11"/>
+                                </DockPanel>
+                                <TextBlock Text="ホイールで拡大・左ドラッグで移動" Style="{StaticResource Description}"
+                                           FontSize="11" Margin="0,2,0,0"/>
+                                <TextBlock x:Name="ExclusionWarning"
+                                           Text="Windows がこのウィンドウの録画除外に対応していません。"
+                                           Style="{StaticResource Warning}" FontSize="11" Margin="0,4,0,0"
+                                           Visibility="Collapsed"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 映像調整・反転（折りたたみ式・YUV 256B LUT） -->
+                        <Expander x:Name="VideoAdjustExpander" Style="{StaticResource ModernExpander}" Margin="0,0,0,8">
+                            <Expander.Header>
+                                <DockPanel>
+                                    <Border x:Name="VideoAdjustActiveBadge" DockPanel.Dock="Right" Visibility="Collapsed"
+                                            Style="{StaticResource StatusPill}" Padding="6,1" Margin="6,0,0,0">
+                                        <TextBlock Text="適用中" FontSize="9.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource AccentFillColorDefaultBrush}"/>
+                                    </Border>
+                                    <TextBlock Text="映像調整・反転" FontWeight="SemiBold" FontSize="12"
+                                               VerticalAlignment="Center"/>
+                                </DockPanel>
+                            </Expander.Header>
+                            <StackPanel>
+                                <UniformGrid Columns="2" Margin="0,0,0,10">
+                                    <ToggleButton x:Name="FlipHToggle" Style="{StaticResource CompactIconToggleButton}"
+                                                  Margin="0,0,3,0" Padding="6,6" Click="VideoAdjust_Changed">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="左右反転" FontSize="11.5" VerticalAlignment="Center"/>
+                                            <Border x:Name="FlipHKeyBadge" Visibility="Collapsed"
+                                                    Style="{StaticResource KeyCapBadge}" Padding="4,0" Margin="5,0,0,0">
+                                                <TextBlock x:Name="FlipHKeyText" FontSize="9" Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                                            </Border>
+                                        </StackPanel>
+                                    </ToggleButton>
+                                    <ToggleButton x:Name="FlipVToggle" Style="{StaticResource CompactIconToggleButton}"
+                                                  Margin="3,0,0,0" Padding="6,6" Click="VideoAdjust_Changed">
+                                        <TextBlock Text="上下反転" FontSize="11.5"/>
+                                    </ToggleButton>
+                                </UniformGrid>
+
+                                <DockPanel>
+                                    <TextBlock x:Name="BrightnessValueText" DockPanel.Dock="Right" Style="{StaticResource Description}" FontSize="11"/>
+                                    <TextBlock Text="明るさ" FontSize="11.5"/>
+                                </DockPanel>
+                                <Slider x:Name="BrightnessSlider" Minimum="-100" Maximum="100" TickFrequency="1"
+                                        IsSnapToTickEnabled="True" Value="0" Margin="0,2,0,8"
+                                        ValueChanged="VideoAdjustSlider_ValueChanged"/>
+
+                                <DockPanel>
+                                    <TextBlock x:Name="ContrastValueText" DockPanel.Dock="Right" Style="{StaticResource Description}" FontSize="11"/>
+                                    <TextBlock Text="コントラスト" FontSize="11.5"/>
+                                </DockPanel>
+                                <Slider x:Name="ContrastSlider" Minimum="20" Maximum="200" TickFrequency="1"
+                                        IsSnapToTickEnabled="True" Value="100" Margin="0,2,0,8"
+                                        ValueChanged="VideoAdjustSlider_ValueChanged"/>
+
+                                <DockPanel>
+                                    <TextBlock x:Name="SaturationValueText" DockPanel.Dock="Right" Style="{StaticResource Description}" FontSize="11"/>
+                                    <TextBlock Text="彩度" FontSize="11.5"/>
+                                </DockPanel>
+                                <Slider x:Name="SaturationSlider" Minimum="0" Maximum="200" TickFrequency="1"
+                                        IsSnapToTickEnabled="True" Value="100" Margin="0,2,0,10"
+                                        ValueChanged="VideoAdjustSlider_ValueChanged"/>
+
+                                <UniformGrid Columns="2">
+                                    <Button Content="リセット" FontSize="11.5" Padding="6,5" Margin="0,0,3,0"
+                                            Click="ResetVideoAdjust_Click"/>
+                                    <Button x:Name="SaveDeviceAdjustButton" Content="この端末に保存" FontSize="11.5"
+                                            Padding="6,5" Margin="3,0,0,0" Click="SaveDeviceAdjust_Click"
+                                            ToolTip="現在の反転・カラー調整を接続中端末の専用設定として保存します"/>
+                                </UniformGrid>
+                                <TextBlock x:Name="DeviceAdjustSavedText" Style="{StaticResource SuccessText}"
+                                           FontSize="10.5" HorizontalAlignment="Center" Margin="0,5,0,0"
+                                           Visibility="Collapsed"/>
+                            </StackPanel>
+                        </Expander>
+
+                        <Border Style="{StaticResource Card}" Padding="12,12" Margin="0,0,0,8">
+                            <StackPanel>
+                                <TextBlock Text="画質プリセット" FontWeight="SemiBold" FontSize="12"/>
+                                <ComboBox x:Name="QualityCombo" Margin="0,6,0,0" HorizontalAlignment="Stretch"
+                                          AutomationProperties.Name="画質プリセット" SelectionChanged="Quality_SelectionChanged">
+                                    <ComboBoxItem Content="高画質（30 fps）" ToolTip="最大 30 fps で最も鮮明に表示します。"/>
+                                    <ComboBoxItem Content="標準（60 fps・推奨）" ToolTip="最大 60 fps で滑らかに表示します。"/>
+                                    <ComboBoxItem Content="低遅延（60 fps）" ToolTip="受信後すぐ描画します。不安定な Wi-Fi ではカクつく場合があります。"/>
+                                </ComboBox>
+                                <TextBlock Style="{StaticResource Description}" FontSize="11" Margin="0,6,0,0"
+                                           Text="{Binding SelectedItem.ToolTip, ElementName=QualityCombo}"/>
+
+                                <Border Height="1" Margin="0,12,0,10" Background="{DynamicResource DividerStrokeColorDefaultBrush}"/>
+
+                                <DockPanel>
+                                    <TextBlock x:Name="VolumeText" DockPanel.Dock="Right" Style="{StaticResource Description}"
+                                               FontSize="12" VerticalAlignment="Center"/>
+                                    <TextBlock Text="PC の出力音量" FontWeight="SemiBold" FontSize="12"/>
+                                </DockPanel>
+                                <DockPanel Margin="0,6,0,0">
+                                    <TextBlock DockPanel.Dock="Left" FontFamily="{StaticResource IconFont}" Text="&#xE767;"
+                                               VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                    <Slider x:Name="VolumeSlider" Minimum="0" Maximum="100" IsSnapToTickEnabled="True"
+                                            TickFrequency="1" ValueChanged="Volume_ValueChanged" VerticalAlignment="Center"
+                                            AutomationProperties.Name="PC の出力音量" ToolTip="この PC での再生音量"/>
+                                </DockPanel>
+                                <TextBlock x:Name="AudioText" Style="{StaticResource Description}" FontSize="11" Margin="0,4,0,0"
+                                           ToolTip="端末音量: iPhone / iPad 側の音量設定&#x0a;入力レベル: 現在受信している音声のリアルタイム音量レベル"/>
+                            </StackPanel>
+                        </Border>
+
+                        <Expander x:Name="ScreenCastExpander" Style="{StaticResource ModernExpander}" Margin="0,0,0,4">
+                            <Expander.Header>
+                                <DockPanel>
+                                    <Border x:Name="ScreenCastOnBadge" DockPanel.Dock="Right" Visibility="Collapsed"
+                                            Style="{StaticResource StatusPill}" Padding="7,1" Margin="6,0,0,0">
+                                        <TextBlock Text="ON" FontSize="10" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource SystemFillColorSuccessBrush}"/>
+                                    </Border>
+                                    <TextBlock Text="配信用クリーンフィード" FontWeight="SemiBold" FontSize="12"
+                                               VerticalAlignment="Center"/>
+                                </DockPanel>
+                            </Expander.Header>
+                            <StackPanel>
+                                <DockPanel>
+                                    <CheckBox x:Name="ScreenCastCheck" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}"
+                                              VerticalAlignment="Center" Click="ScreenCast_Click"
+                                              AutomationProperties.Name="クリーンフィードを有効化"/>
+                                    <StackPanel Margin="0,0,8,0">
+                                        <TextBlock Text="OBS / Discord 用に出力" FontSize="12"/>
+                                        <TextBlock Text="映像のみの別ウィンドウを生成" Style="{StaticResource Description}" FontSize="11"/>
+                                    </StackPanel>
+                                </DockPanel>
+                                <StackPanel x:Name="ScreenCastOptions" Margin="0,10,0,0">
+                                    <DockPanel Margin="0,0,0,8">
+                                        <CheckBox x:Name="HideInterfaceCheck" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}"
+                                                  VerticalAlignment="Center" Click="ScreenCast_Click"
+                                                  AutomationProperties.Name="操作画面を録画から隠す"/>
+                                        <TextBlock Text="操作画面を録画から隠す" FontSize="12" VerticalAlignment="Center"
+                                                   TextWrapping="Wrap" Margin="0,0,8,0"/>
+                                    </DockPanel>
+                                    <DockPanel Margin="0,0,0,8">
+                                        <CheckBox x:Name="CropCheck" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}"
+                                                  VerticalAlignment="Center" Click="ScreenCast_Click"
+                                                  AutomationProperties.Name="映像に合わせてトリミング"/>
+                                        <TextBlock Text="映像に合わせてトリミング" FontSize="12" VerticalAlignment="Center"
+                                                   TextWrapping="Wrap" Margin="0,0,8,0"/>
+                                    </DockPanel>
+                                    <TextBlock Text="共有ソース名: AirPlay Receiver - Clean Feed"
+                                               Style="{StaticResource Description}" FontSize="11"/>
+                                    <TextBlock x:Name="CleanFeedWaitingText"
+                                               Text="クリーンフィードの準備を待機中です..."
+                                               Style="{StaticResource Warning}" FontSize="11" Margin="0,4,0,0" Visibility="Collapsed"/>
+                                    <TextBlock x:Name="CaptureProtectionText"
+                                               Text="Windows がこのウィンドウの録画除外に対応していません。"
+                                               Style="{StaticResource Warning}" FontSize="11" Margin="0,4,0,0" Visibility="Collapsed"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                </ScrollViewer>
+            </DockPanel>
+        </Border>
+
+        <!-- 折りたたみ時の極細展開タブ（幅 28px） -->
+        <Border x:Name="ShowControlsStrip" DockPanel.Dock="Right" Width="28" Visibility="Collapsed"
+                Background="{DynamicResource LayerFillColorDefaultBrush}"
+                BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="1,0,0,0">
+            <Button VerticalAlignment="Stretch" HorizontalAlignment="Stretch"
+                    Background="Transparent" BorderThickness="0" Padding="0"
+                    Click="ShowControls_Click"
+                    AutomationProperties.Name="コントロールを表示" ToolTip="サイドバーを表示 (H)">
+                <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE76B;" FontSize="11"
+                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                           VerticalAlignment="Center" HorizontalAlignment="Center"/>
             </Button>
         </Border>
 
-        <Grid x:Name="VideoArea">
-            <!-- Scrolls when the window is too small for it, as it can be while audio plays. -->
-            <ScrollViewer x:Name="HomePanel" VerticalScrollBarVisibility="Auto">
-                <StackPanel VerticalAlignment="Center" MaxWidth="400" Margin="24,16">
-                    <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xEC15;" FontSize="48"
-                               HorizontalAlignment="Center" Foreground="{DynamicResource AccentFillColorDefaultBrush}"/>
-                    <TextBlock x:Name="HomeTitle" Style="{DynamicResource TitleTextBlockStyle}"
-                               HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="0,16,0,0"/>
-                    <TextBlock x:Name="HomeDetail" Style="{StaticResource Description}" FontSize="14"
-                               HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="0,8,0,0"/>
-                    <TextBlock x:Name="UpdateNotice" Visibility="Collapsed" Style="{StaticResource Description}"
-                               HorizontalAlignment="Center" TextAlignment="Center" Margin="0,12,0,0"
-                               AutomationProperties.LiveSetting="Polite"/>
-                    <Border x:Name="AudioCard" Style="{StaticResource Card}" Margin="0,24,0,0" Visibility="Collapsed">
-                        <StackPanel>
-                            <DockPanel Margin="0,0,0,16">
-                                <Border DockPanel.Dock="Left" Width="88" Height="88" CornerRadius="6" ClipToBounds="True"
-                                        Background="{DynamicResource SubtleFillColorSecondaryBrush}">
-                                    <Grid>
-                                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE8D6;" FontSize="32"
-                                                   HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}"/>
-                                        <Image x:Name="CoverImage" Stretch="UniformToFill"
-                                               RenderOptions.BitmapScalingMode="HighQuality"
-                                               AutomationProperties.Name="Cover art"/>
-                                    </Grid>
-                                </Border>
-                                <StackPanel VerticalAlignment="Center" Margin="16,0,0,0">
-                                    <TextBlock x:Name="TrackTitleText" FontWeight="SemiBold" FontSize="16"
-                                               TextTrimming="CharacterEllipsis"
-                                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-                                    <TextBlock x:Name="TrackDetailText" Style="{StaticResource Description}"
-                                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"
-                                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-                                </StackPanel>
-                            </DockPanel>
-                            <StackPanel x:Name="RemoteControls" Visibility="Collapsed" Margin="0,0,0,16">
-                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                                    <Button Tag="previtem" Click="RemoteCommand_Click" Padding="12,8"
-                                            AutomationProperties.Name="Previous track" ToolTip="Previous track">
-                                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE892;" FontSize="16"/>
-                                    </Button>
-                                    <Button Tag="playpause" Click="RemoteCommand_Click" Padding="16,8" Margin="8,0"
-                                            Style="{DynamicResource AccentButtonStyle}"
-                                            AutomationProperties.Name="Play or pause" ToolTip="Play or pause">
-                                        <StackPanel Orientation="Horizontal">
-                                            <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE768;" FontSize="16"/>
-                                            <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE769;" FontSize="16" Margin="2,0,0,0"/>
-                                        </StackPanel>
-                                    </Button>
-                                    <Button Tag="nextitem" Click="RemoteCommand_Click" Padding="12,8"
-                                            AutomationProperties.Name="Next track" ToolTip="Next track">
-                                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE893;" FontSize="16"/>
-                                    </Button>
-                                </StackPanel>
-                                <DockPanel Margin="0,16,0,0">
-                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                        <Button Tag="volumedown" Click="RemoteCommand_Click" Padding="10,6"
-                                                AutomationProperties.Name="Turn the device down" ToolTip="Turn the device down">
-                                            <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE738;"/>
-                                        </Button>
-                                        <Button Tag="volumeup" Click="RemoteCommand_Click" Padding="10,6" Margin="4,0,0,0"
-                                                AutomationProperties.Name="Turn the device up" ToolTip="Turn the device up">
-                                            <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE710;"/>
-                                        </Button>
-                                    </StackPanel>
-                                    <TextBlock x:Name="SenderVolumeText" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-                                </DockPanel>
-                            </StackPanel>
-                            <DockPanel>
-                                <TextBlock x:Name="AudioVolumeText" DockPanel.Dock="Right" Style="{StaticResource Description}"
-                                           VerticalAlignment="Center"/>
-                                <TextBlock Text="Volume on this PC"/>
-                            </DockPanel>
-                            <DockPanel Margin="0,8,0,0">
-                                <TextBlock DockPanel.Dock="Left" FontFamily="{StaticResource IconFont}" Text="&#xE767;"
-                                           VerticalAlignment="Center" Margin="0,0,12,0"/>
-                                <Slider x:Name="AudioVolumeSlider" Minimum="0" Maximum="100" IsSnapToTickEnabled="True"
-                                        TickFrequency="1" ValueChanged="Volume_ValueChanged" VerticalAlignment="Center"
-                                        AutomationProperties.Name="Volume on this PC" ToolTip="Playback volume on this PC"/>
-                            </DockPanel>
-                            <Button HorizontalAlignment="Right" Margin="0,12,0,0" Click="Disconnect_Click"
-                                    AutomationProperties.Name="Disconnect" ToolTip="End the session on the sender">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE711;" VerticalAlignment="Center"/>
-                                    <TextBlock Text="Disconnect" Margin="8,0,0,0"/>
-                                </StackPanel>
-                            </Button>
+        <!-- メインコンテンツ領域: 映像ホスト（アニメ非適用）/ 6 ページ切替 -->
+        <Grid>
+            <!-- ネイティブ SDL2 映像ホスト（Airspace 安全のため Opacity/RenderTransform は絶対に掛けない） -->
+            <Grid x:Name="VideoArea" Visibility="Collapsed"/>
+
+            <!-- ページ表示ホスト -->
+            <DockPanel x:Name="PagesHost">
+                <!-- ミラーリング継続中に他ページを見ている時の上部バナー -->
+                <Border x:Name="ActiveSessionBanner" DockPanel.Dock="Top" Visibility="Collapsed"
+                        Padding="18,9" Background="{DynamicResource SubtleFillColorSecondaryBrush}"
+                        BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right" Content="映像に戻る" Click="ReturnToVideo_Click"
+                                Style="{DynamicResource AccentButtonStyle}" Padding="12,4"/>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse Width="8" Height="8" Fill="{DynamicResource SystemFillColorSuccessBrush}"
+                                     VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <TextBlock x:Name="ActiveSessionBannerText" FontWeight="SemiBold" FontSize="12.5"
+                                       VerticalAlignment="Center"/>
                         </StackPanel>
-                    </Border>
-                    <Border Style="{StaticResource Card}" Margin="0,24,0,0">
-                        <DockPanel>
-                            <Button DockPanel.Dock="Right" VerticalAlignment="Center" Click="Settings_Click"
-                                    AutomationProperties.Name="Settings" ToolTip="Receiver, updates and security settings">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE713;" VerticalAlignment="Center"/>
-                                    <TextBlock Text="Settings" Margin="8,0,0,0"/>
-                                </StackPanel>
-                            </Button>
-                            <StackPanel Margin="0,0,12,0">
-                                <TextBlock x:Name="ReceiverNameText" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"
-                                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-                                <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
-                                    <Ellipse x:Name="StatusDot" Width="8" Height="8" VerticalAlignment="Center"/>
-                                    <TextBlock x:Name="StatusText" Style="{StaticResource Description}" Margin="6,0,0,0"/>
-                                </StackPanel>
-                            </StackPanel>
-                        </DockPanel>
-                    </Border>
-                    <Button x:Name="RestartBonjourButton" HorizontalAlignment="Center" Margin="0,8,0,0"
-                            Style="{DynamicResource AccentButtonStyle}" Visibility="Collapsed"
-                            Click="RestartBonjour_Click" AutomationProperties.Name="Restart Bonjour service"
-                            ToolTip="Requires administrator permission">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xEA18;" VerticalAlignment="Center"/>
-                            <TextBlock Text="Restart Bonjour service" Margin="8,0,0,0"/>
-                        </StackPanel>
-                    </Button>
-                    <Border x:Name="FirewallCard" Style="{StaticResource Card}" Margin="0,8,0,0" Visibility="Collapsed">
-                        <DockPanel>
-                            <TextBlock DockPanel.Dock="Left" FontFamily="{StaticResource IconFont}" Text="&#xE7BA;"
-                                       Foreground="{DynamicResource SystemFillColorCautionBrush}"
-                                       VerticalAlignment="Top" Margin="0,2,12,0"/>
-                            <Button x:Name="FirewallButton" DockPanel.Dock="Right" VerticalAlignment="Center"
-                                    Margin="12,0,0,0" Click="Firewall_Click"/>
-                            <StackPanel>
-                                <TextBlock x:Name="FirewallTitle" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                                <TextBlock x:Name="FirewallDetail" Style="{StaticResource Description}"/>
-                            </StackPanel>
-                        </DockPanel>
-                    </Border>
-                </StackPanel>
-            </ScrollViewer>
+                    </DockPanel>
+                </Border>
+
+                <Grid>
+                    <local:HomePage x:Name="HomePageView"/>
+                    <local:DiagnosticsPage x:Name="DiagnosticsPageView" Visibility="Collapsed"/>
+                    <local:HistoryPage x:Name="HistoryPageView" Visibility="Collapsed"/>
+                    <local:ShortcutsPage x:Name="ShortcutsPageView" Visibility="Collapsed"/>
+                    <local:StatsPage x:Name="StatsPageView" Visibility="Collapsed"/>
+                    <local:SettingsPage x:Name="SettingsPageView" Visibility="Collapsed"/>
+                </Grid>
+            </DockPanel>
         </Grid>
     </DockPanel>
 </Window>

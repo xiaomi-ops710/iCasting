@@ -165,6 +165,7 @@ FgAirplayServer::FgAirplayServer()
 	m_stRaopCB.audio_set_metadata = audio_set_metadata;
 	m_stRaopCB.audio_set_coverart = audio_set_coverart;
 	m_stRaopCB.audio_remote_control_id = audio_remote_control_id;
+	m_stRaopCB.audio_set_progress = audio_set_progress;
 	m_stRaopCB.audio_process = audio_process;
 	m_stRaopCB.audio_flush = audio_flush;
 	m_stRaopCB.pairing_request = pairing_request;
@@ -324,6 +325,13 @@ void FgAirplayServer::revokePinApproval()
 {
 	if (m_pRaop != NULL) {
 		raop_revoke_pin_approval(m_pRaop);
+	}
+}
+
+void FgAirplayServer::setOnDemandPin(bool enabled)
+{
+	if (m_pRaop != NULL) {
+		raop_set_on_demand_pin(m_pRaop, enabled ? 1 : 0);
 	}
 }
 
@@ -506,6 +514,15 @@ void FgAirplayServer::connected(void* cls, const char* remoteName, const char* r
 
 	if (pServer->m_pCallback != NULL)
 	{
+		char ipText[64] = {};
+		if (pServer->m_pRaop != NULL) {
+			unsigned char addr[16] = {};
+			int len = raop_get_session_address(pServer->m_pRaop, addr, sizeof(addr));
+			if (len == 4) {
+				sprintf_s(ipText, sizeof(ipText), "%u.%u.%u.%u", addr[0], addr[1], addr[2], addr[3]);
+			}
+		}
+		pServer->m_pCallback->sessionAddressChanged(ipText);
 		pServer->m_pCallback->connected(remoteName, remoteDeviceId);
 	}
 }
@@ -656,6 +673,16 @@ void FgAirplayServer::audio_set_coverart(void* cls, void* session, const void* b
 		return;
 	}
 	pServer->m_pCallback->coverArtChanged((const unsigned char*)buffer, buflen);
+}
+
+void FgAirplayServer::audio_set_progress(void* cls, void* session, unsigned int start, unsigned int curr, unsigned int end,
+	const char* remoteName, const char* remoteDeviceId)
+{
+	FgAirplayServer* pServer = (FgAirplayServer*)cls;
+	if (pServer == NULL || pServer->m_pCallback == NULL) {
+		return;
+	}
+	pServer->m_pCallback->audioProgressChanged(start, curr, end, remoteName, remoteDeviceId);
 }
 
 void FgAirplayServer::audio_process(void* cls, pcm_data_struct* data, const char* remoteName, const char* remoteDeviceId)

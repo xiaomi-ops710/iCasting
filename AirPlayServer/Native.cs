@@ -23,6 +23,7 @@ internal unsafe struct ApConfig
     public int ScreenCastCrop;
     public int LocalVolume;
     public int VideoStreaming;
+    public int OnDemandPin;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -38,6 +39,8 @@ internal unsafe struct ApCallbacks
     public delegate* unmanaged[Cdecl]<byte*, int, void> CoverArtChanged;
     public delegate* unmanaged[Cdecl]<int, void> SenderPausedChanged;
     public delegate* unmanaged[Cdecl]<int, void> VideoStreamChanged;
+    public delegate* unmanaged[Cdecl]<byte*, byte*, byte*, byte*, byte*, void> DeviceInfoChanged;
+    public delegate* unmanaged[Cdecl]<uint, uint, uint, void> AudioProgressChanged;
 }
 
 [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -91,6 +94,7 @@ internal static unsafe partial class Native
     public const int ServerOffline = 0;
     public const int ServerRunning = 1;
     public const int ServerStarting = 2;
+    public const int ServerPaused = 3;
 
     public const int ServerErrorNone = 0;
     public const int ServerErrorBonjour = 1;
@@ -144,6 +148,10 @@ internal static unsafe partial class Native
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     public static partial int Rotate();
 
+    [LibraryImport(Core, EntryPoint = "ap_set_rotation")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void SetRotation(int degrees);
+
     [LibraryImport(Core, EntryPoint = "ap_reset_view")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     public static partial void ResetView();
@@ -151,6 +159,22 @@ internal static unsafe partial class Native
     [LibraryImport(Core, EntryPoint = "ap_restart_receiver")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     public static partial void RestartReceiver();
+
+    [LibraryImport(Core, EntryPoint = "ap_set_paused")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void SetPaused(int paused);
+
+    [LibraryImport(Core, EntryPoint = "ap_set_video_frozen")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void SetVideoFrozen(int frozen, int muteAudio);
+
+    [LibraryImport(Core, EntryPoint = "ap_set_video_adjustments")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void SetVideoAdjustments(int flipH, int flipV, float brightness, float contrast, float saturation);
+
+    [LibraryImport(Core, EntryPoint = "ap_set_blocked_devices", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial void SetBlockedDevices(string blockedEntriesUtf8);
 
     [LibraryImport(Core, EntryPoint = "ap_disconnect")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
@@ -163,6 +187,10 @@ internal static unsafe partial class Native
     [LibraryImport(Core, EntryPoint = "ap_set_capture_privacy")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     public static partial void SetCapturePrivacy(int enabled);
+
+    [LibraryImport(Core, EntryPoint = "ap_copy_frame_bgra")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    public static partial int CopyFrameBgra(byte* outBgra, int capacity, int* outWidth, int* outHeight);
 
     [LibraryImport(Core, EntryPoint = "ap_get_stats")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
@@ -220,6 +248,8 @@ internal static unsafe class NativeCallbacks
             CoverArtChanged = &OnCoverArtChanged,
             SenderPausedChanged = &OnSenderPausedChanged,
             VideoStreamChanged = &OnVideoStreamChanged,
+            DeviceInfoChanged = &OnDeviceInfoChanged,
+            AudioProgressChanged = &OnAudioProgressChanged,
         };
     }
 
@@ -311,5 +341,22 @@ internal static unsafe class NativeCallbacks
     private static void OnVideoStreamChanged(int playing)
     {
         Post(w => w.OnVideoStreamChanged(playing != 0));
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnDeviceInfoChanged(byte* deviceName, byte* deviceId, byte* model, byte* fingerprint, byte* remoteIp)
+    {
+        string name = Marshal.PtrToStringUTF8((nint)deviceName) ?? "";
+        string id = Marshal.PtrToStringUTF8((nint)deviceId) ?? "";
+        string mdl = Marshal.PtrToStringUTF8((nint)model) ?? "";
+        string fp = Marshal.PtrToStringUTF8((nint)fingerprint) ?? "";
+        string ip = Marshal.PtrToStringUTF8((nint)remoteIp) ?? "";
+        Post(w => w.OnDeviceInfoChanged(name, id, mdl, fp, ip));
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnAudioProgressChanged(uint start, uint curr, uint end)
+    {
+        Post(w => w.OnAudioProgressChanged(start, curr, end));
     }
 }

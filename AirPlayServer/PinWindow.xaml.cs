@@ -1,23 +1,18 @@
 using System;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 
 namespace AirPlayServer;
 
-// Asks whether a device may connect, then shows the receiver's temporary PIN.
-// The receiver waits for the answer for a limited time and tells the main
-// window when the request or the PIN is no longer valid. However this window
-// is closed, the receiver hears about it exactly once: a request that is
-// still open is denied, and an approval is withdrawn.
 public partial class PinWindow : Window
 {
     private enum Stage
     {
         Asking,
-        // Allowed; the PIN is on screen or about to be.
         Approved,
-        // Answered, or retired by the receiver. Nothing is left to tell it.
         Settled,
     }
 
@@ -32,26 +27,82 @@ public partial class PinWindow : Window
         this.pin = pin;
         this.hidePin = hidePin;
         InitializeComponent();
-        RemoteText.Text = $"From {remoteAddress}";
+        UiAnimations.AttachDialogAnimations(this);
+        RemoteText.Text = $"送信元アドレス: {remoteAddress}";
+        Loaded += (_, _) => StartAskPulse();
         Win32.MessageBeep(Win32.MbIconAsterisk);
     }
 
     public int Generation { get; }
 
-    // The receiver has given up on the request itself. A window that is only
-    // still open to say why the connection was denied stays.
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        Win32.ApplyModernWindowFrame(new WindowInteropHelper(this).Handle, applyMica: true, forceDark: App.IsForcedDarkTheme);
+    }
+
+    private void StartAskPulse()
+    {
+        if (!UiAnimations.Enabled || stage != Stage.Asking)
+        {
+            return;
+        }
+        DoubleAnimation scale = new(0.82, 1.24, TimeSpan.FromSeconds(1.6))
+        {
+            RepeatBehavior = RepeatBehavior.Forever,
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+        };
+        DoubleAnimation fade = new(0.55, 0.0, TimeSpan.FromSeconds(1.6))
+        {
+            RepeatBehavior = RepeatBehavior.Forever,
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+        };
+        PinAskPulseScale.BeginAnimation(ScaleTransform.ScaleXProperty, scale);
+        PinAskPulseScale.BeginAnimation(ScaleTransform.ScaleYProperty, scale);
+        PinAskPulseRing.BeginAnimation(OpacityProperty, fade);
+    }
+
+    private void StopAskPulse()
+    {
+        PinAskPulseScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        PinAskPulseScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        PinAskPulseRing.BeginAnimation(OpacityProperty, null);
+        PinAskPulseRing.Opacity = 0;
+    }
+
+    private void RevealPin()
+    {
+        PinStatusText.Text = "iPhone / iPad / Mac に次の PIN を入力してください";
+        PinText.Text = pin;
+        if (!UiAnimations.Enabled)
+        {
+            return;
+        }
+        CubicEase ease = new() { EasingMode = EasingMode.EaseOut };
+        PinText.Opacity = 0.0;
+        PinTextScale.ScaleX = 0.90;
+        PinTextScale.ScaleY = 0.90;
+        PinText.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
+        PinTextScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.90, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
+        PinTextScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.90, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
+    }
+
     internal void CloseRetired()
     {
         if (stage != Stage.Settled)
         {
             stage = Stage.Settled;
+            StopAskPulse();
+            UiAnimations.SkipCloseAnimation(this);
             Close();
         }
     }
 
     protected override void OnClosed(EventArgs e)
     {
+        StopAskPulse();
         privacyDelay?.Stop();
+        PinWaitBar.IsIndeterminate = false;
         Stage closedIn = stage;
         stage = Stage.Settled;
         if (closedIn == Stage.Asking)
@@ -71,8 +122,7 @@ public partial class PinWindow : Window
         {
             return;
         }
-        // The window must be out of screen captures before the receiver hears
-        // the answer, and only an answer it took makes the PIN valid.
+        StopAskPulse();
         if (hidePin &&
             !Win32.SetWindowDisplayAffinity(new WindowInteropHelper(this).Handle, Win32.WdaExcludeFromCapture))
         {
@@ -84,7 +134,6 @@ public partial class PinWindow : Window
         }
         if (Native.PinAnswer(Generation, 1) == 0)
         {
-            // The request timed out or was replaced while this was open.
             stage = Stage.Settled;
             Close();
             return;
@@ -94,21 +143,18 @@ public partial class PinWindow : Window
         PinPanel.Visibility = Visibility.Visible;
         if (!hidePin)
         {
-            PinText.Text = pin;
+            RevealPin();
             return;
         }
-        // Give the capture exclusion time to take effect before the digits are
-        // drawn.
         privacyDelay = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         privacyDelay.Tick += (_, _) =>
         {
             privacyDelay.Stop();
-            PinText.Text = pin;
+            RevealPin();
         };
         privacyDelay.Start();
     }
 
-    // Deny, Close, Esc and the title bar all end here; OnClosed tells the receiver.
     private void Close_Click(object sender, RoutedEventArgs e)
     {
         Close();

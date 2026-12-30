@@ -334,7 +334,7 @@ void CCleanFeedOutput::PositionBehindMain(const SDL_Rect& captureBounds,
 void CCleanFeedOutput::Render(const SDL_Rect& mainDestination, const SDL_Rect& captureBounds,
 	int mainRenderWidth, int mainRenderHeight, int rotation,
 	bool connected, bool videoVisible, bool mainWindowMinimized,
-	bool capturePrivacyActive)
+	bool capturePrivacyActive, SDL_RendererFlip flip)
 {
 	if (!m_enabled || !connected || !videoVisible || mainWindowMinimized ||
 		(!capturePrivacyActive && (!m_textureHasFrame || m_videoTexture == NULL)) ||
@@ -381,7 +381,7 @@ void CCleanFeedOutput::Render(const SDL_Rect& mainDestination, const SDL_Rect& c
 	SDL_SetRenderDrawColor(m_renderer, 0, 0, 0, 255);
 	SDL_RenderClear(m_renderer);
 	if (!capturePrivacyActive && SDL_RenderCopyEx(m_renderer, m_videoTexture, NULL, &destination,
-		(double)rotation, NULL, SDL_FLIP_NONE) != 0) {
+		(double)rotation, NULL, flip) != 0) {
 		DebugLogger::Write("cleanfeed", "SDL_RenderCopyEx failed: %s", SDL_GetError());
 		return;
 	}

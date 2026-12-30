@@ -81,6 +81,13 @@ void fgServerRevokePinApproval(void* handle)
 	}
 }
 
+void fgServerSetOnDemandPin(void* handle, int enabled)
+{
+	if (handle != NULL) {
+		((FgAirplayServer*)handle)->setOnDemandPin(enabled != 0);
+	}
+}
+
 int fgServerRemoteCommand(void* handle, const char* command)
 {
 	return handle != NULL && ((FgAirplayServer*)handle)->sendRemoteCommand(command) ? 1 : 0;

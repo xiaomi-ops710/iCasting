@@ -165,6 +165,97 @@ check_mirror_reconnect(logger_t *logger)
 	puts("Validated mirror pause/resume, interrupted-header recovery, and repeated stop.");
 }
 
+static volatile LONG g_on_demand_answer = 0;
+
+static int
+on_demand_pin_cb(void *cls, const char *address, const char *pin)
+{
+	size_t i;
+	assert(address != NULL && pin != NULL && strlen(pin) == 4);
+	for (i = 0; i < 4; ++i) {
+		assert(pin[i] >= '0' && pin[i] <= '9');
+	}
+	assert(strcmp(pin, "0000") != 0);
+	InterlockedIncrement((volatile LONG *)cls);
+	return (int)InterlockedCompareExchange(&g_on_demand_answer, 0, 0);
+}
+
+static SOCKET
+connect_local_from(unsigned short port, unsigned long host)
+{
+	SOCKET client = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	struct sockaddr_in address = {0};
+	DWORD timeout = 3000;
+	assert(client != INVALID_SOCKET);
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = htonl(0x7F000000UL | host);
+	assert(bind(client, (const struct sockaddr *)&address, sizeof(address)) == 0);
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	address.sin_port = htons(port);
+	assert(setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof(timeout)) == 0);
+	assert(connect(client, (const struct sockaddr *)&address, sizeof(address)) == 0);
+	return client;
+}
+
+static void
+check_on_demand_pin(void)
+{
+	volatile LONG pin_requests = 0;
+	raop_callbacks_t callbacks = {0};
+	unsigned short port = 0;
+	char response[4096];
+	int length;
+	raop_t *server;
+	SOCKET client;
+	WSADATA wsa;
+	assert(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+
+	callbacks.cls = (void *)&pin_requests;
+	callbacks.audio_process = ignore_audio;
+	callbacks.pin_request = on_demand_pin_cb;
+	server = raop_init(4, &callbacks);
+	assert(server != NULL);
+	/* Default: on-demand PIN disabled -> /pair-pin-start ignored, SETUP needs no PIN. */
+	assert(raop_start(server, &port) == 1);
+	client = connect_local_from(port, 1);
+	request(client, "POST /pair-pin-start RTSP/1.0\r\nCSeq: 1\r\nContent-Length: 0\r\n\r\n", response, &length);
+	assert(strstr(response, "RTSP/1.0 200 OK") == response);
+	assert(InterlockedCompareExchange(&pin_requests, 0, 0) == 0);
+	closesocket(client);
+
+	/* Enable on-demand PIN: denial returns 470, normal SETUP from another client still passes without PIN. */
+	raop_set_on_demand_pin(server, 1);
+	InterlockedExchange(&g_on_demand_answer, 0);
+	client = connect_local_from(port, 2);
+	request(client, "POST /pair-pin-start RTSP/1.0\r\nCSeq: 2\r\nContent-Length: 0\r\n\r\n", response, &length);
+	assert(strstr(response, "RTSP/1.0 470 ") == response);
+	assert(InterlockedCompareExchange(&pin_requests, 0, 0) == 1);
+	closesocket(client);
+
+	/* Approval returns 200; revoking wipes temporary PIN so /pair-setup-pin returns 470. */
+	InterlockedExchange(&g_on_demand_answer, 1);
+	client = connect_local_from(port, 3);
+	request(client, "POST /pair-pin-start RTSP/1.0\r\nCSeq: 3\r\nContent-Length: 0\r\n\r\n", response, &length);
+	assert(strstr(response, "RTSP/1.0 200 OK") == response);
+	assert(InterlockedCompareExchange(&pin_requests, 0, 0) == 2);
+	raop_revoke_pin_approval(server);
+	request(client, "POST /pair-setup-pin RTSP/1.0\r\nCSeq: 4\r\nContent-Length: 0\r\n\r\n", response, &length);
+	assert(strstr(response, "RTSP/1.0 470 ") == response);
+	closesocket(client);
+
+	/* Normal client SETUP does NOT get challenged for PIN when password is NULL. */
+	client = connect_local_from(port, 4);
+	request(client, "SETUP /stream RTSP/1.0\r\nCSeq: 5\r\nContent-Length: 0\r\n\r\n", response, &length);
+	assert(strstr(response, "RTSP/1.0 401 ") == NULL);
+	assert(strstr(response, "RTSP/1.0 470 ") == NULL);
+	assert(InterlockedCompareExchange(&pin_requests, 0, 0) == 2);
+	closesocket(client);
+
+	raop_destroy(server);
+	WSACleanup();
+	puts("Validated on-demand PIN: disabled default, denial 470, revoke wipe, and PIN-free normal SETUP.");
+}
+
 static void
 write_log(void *context, int level, const char *message)
 {
@@ -203,6 +294,7 @@ main(void)
 
 	raop_buffer_destroy(buffer);
 	check_receiver();
+	check_on_demand_pin();
 	check_mirror_reconnect(logger);
 	logger_destroy(logger);
 	puts("Validated production FFmpeg H.264 availability and AAC-ELD decoder initialization.");

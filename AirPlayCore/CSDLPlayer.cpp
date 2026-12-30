@@ -1,5 +1,8 @@
 #include "CSDLPlayer.h"
+#include "YuvConvert.h"
 #include <stdio.h>
+#include <limits.h>
+#include <vector>
 #include <malloc.h>  // For _aligned_malloc/_aligned_free
 #include <math.h>    // For powf() in volume conversion
 #include <new>
@@ -360,6 +363,9 @@ void CSDLPlayer::serverThread()
 		bool revokeRequested = false;
 		bool disconnectRequested = false;
 		bool startRequested = false;
+		bool pauseRequested = false;
+		bool onDemandPinUpdate = false;
+		bool onDemandPinValue = false;
 		bool commandsLeft = false;
 		std::string remoteCommand;
 		SServerRequest request = {};
@@ -372,6 +378,11 @@ void CSDLPlayer::serverThread()
 				m_disconnectRequested = false;
 				startRequested = m_serverStartRequested;
 				m_serverStartRequested = false;
+				pauseRequested = m_serverPauseRequested;
+				m_serverPauseRequested = false;
+				onDemandPinUpdate = m_onDemandPinUpdateRequested;
+				onDemandPinValue = m_onDemandPinUpdateValue;
+				m_onDemandPinUpdateRequested = false;
 				request = m_serverRequest;
 				if (!m_remoteCommands.empty()) {
 					remoteCommand = m_remoteCommands.front();
@@ -391,6 +402,17 @@ void CSDLPlayer::serverThread()
 		}
 		if (startRequested) {
 			startServer(request);
+		} else if (pauseRequested) {
+			cancelPinApproval(true);
+			performPinRevoke();
+			m_server.stop();
+			allowPinRequests();
+			CAutoLock oLock(m_mutexServer, "serverPausedState");
+			if (!m_serverStartRequested && !m_serverPauseRequested) {
+				setServerStatus(AP_SERVER_PAUSED, AP_SERVER_ERROR_NONE);
+			}
+		} else if (onDemandPinUpdate) {
+			m_server.setOnDemandPin(onDemandPinValue);
 		}
 		if (!remoteCommand.empty()) {
 			bool sent = m_server.sendRemoteCommand(remoteCommand.c_str());
@@ -436,7 +458,8 @@ void CSDLPlayer::startServer(const SServerRequest& request)
 		}
 		error = m_server.start(this, request.name[0] != '\0' ? request.name : NULL,
 			request.pinEnabled ? m_sessionAirPlayPin : NULL,
-			request.displayWidth, request.displayHeight, request.videoStreaming);
+			request.displayWidth, request.displayHeight, request.videoStreaming,
+			request.onDemandPin);
 		if (error != FG_SERVER_OK) {
 			DebugLogger::Write("startup", "the receiver did not start (error %d)", error);
 		}
@@ -496,7 +519,7 @@ void CSDLPlayer::setServerStatus(int state, int error)
 }
 
 void CSDLPlayer::requestServerStart(bool pinEnabled, unsigned int displayWidth, unsigned int displayHeight,
-	bool videoStreaming)
+	bool videoStreaming, bool onDemandPin)
 {
 	{
 		CAutoLock oLock(m_mutexServer, "requestServerStart");
@@ -505,11 +528,15 @@ void CSDLPlayer::requestServerStart(bool pinEnabled, unsigned int displayWidth, 
 		m_serverRequest.displayWidth = displayWidth;
 		m_serverRequest.displayHeight = displayHeight;
 		m_serverRequest.videoStreaming = videoStreaming;
+		m_serverRequest.onDemandPin = onDemandPin;
 		m_serverStartRequested = true;
+		m_serverPauseRequested = false;
+		m_onDemandPinUpdateRequested = false;
 		m_remoteCommands = std::queue<std::string>();
 		setServerStatus(AP_SERVER_STARTING, AP_SERVER_ERROR_NONE);
 	}
 	m_activePinEnabled = pinEnabled;
+	m_activeOnDemandPin = onDemandPin;
 	m_activeDisplayWidth = displayWidth;
 	m_activeDisplayHeight = displayHeight;
 	m_activeVideoStreaming = videoStreaming;
@@ -756,13 +783,14 @@ bool CSDLPlayer::initRenderer()
 	setServerName(config.deviceName);
 	strncpy_s(m_pendingServerName, sizeof(m_pendingServerName), m_serverName, _TRUNCATE);
 	m_activePinEnabled = m_pendingPinEnabled = config.pinEnabled != 0;
+	m_activeOnDemandPin = config.onDemandPin != 0;
 	m_activeVideoStreaming = m_pendingVideoStreaming = config.videoStreaming != 0;
 	getAdvertisedDisplaySize(config, m_activeDisplayWidth, m_activeDisplayHeight);
 	m_pendingDisplayWidth = m_activeDisplayWidth;
 	m_pendingDisplayHeight = m_activeDisplayHeight;
 
 	requestServerStart(m_activePinEnabled, m_activeDisplayWidth, m_activeDisplayHeight,
-		m_activeVideoStreaming);
+		m_activeVideoStreaming, m_activeOnDemandPin);
 	// The UI reads the statistics as soon as start() returns.
 	updateStatsSnapshot();
 	return true;
@@ -848,6 +876,155 @@ int CSDLPlayer::rotate()
 	return (int)next;
 }
 
+void CSDLPlayer::setRotation(int degrees)
+{
+	int rot = ((degrees % 360) + 360) % 360;
+	if (rot != 90 && rot != 180 && rot != 270) {
+		rot = 0;
+	}
+	InterlockedExchange(&m_rotationAngle, (LONG)rot);
+	requestRedraw();
+	SetEvent(m_renderWake);
+}
+
+void CSDLPlayer::setVideoFrozen(bool frozen, bool muteAudio)
+{
+	InterlockedExchange(&m_freezeMuteAudio, muteAudio ? 1 : 0);
+	InterlockedExchange(&m_videoFrozen, frozen ? 1 : 0);
+	requestRedraw();
+	SetEvent(m_renderWake);
+}
+
+void CSDLPlayer::setVideoAdjustments(bool flipH, bool flipV, float brightness, float contrast, float saturation)
+{
+	YuvColorLut lut = BuildYuvColorLut(brightness, contrast, saturation);
+	{
+		CAutoLock oLock(m_mutexVideo, "setVideoAdjustments");
+		m_flipH = flipH;
+		m_flipV = flipV;
+		m_colorLut = lut;
+		if (m_yuvHasFrame) {
+			// Re-upload even while frozen so live adjustments update immediately.
+			InterlockedExchange(&m_yuvReady, 1);
+		}
+	}
+	requestRedraw();
+	SetEvent(m_renderWake);
+}
+
+static std::string NormalizeLowerAscii(const char* text)
+{
+	std::string out;
+	if (text == NULL) {
+		return out;
+	}
+	for (const unsigned char* p = (const unsigned char*)text; *p != '\0'; ++p) {
+		if (*p >= 'A' && *p <= 'Z') {
+			out.push_back((char)(*p - 'A' + 'a'));
+		} else {
+			out.push_back((char)*p);
+		}
+	}
+	while (!out.empty() && (out.back() == ' ' || out.back() == '\t' || out.back() == '\r' || out.back() == '\n')) {
+		out.pop_back();
+	}
+	size_t start = 0;
+	while (start < out.size() && (out[start] == ' ' || out[start] == '\t' || out[start] == '\r' || out[start] == '\n')) {
+		start++;
+	}
+	return start > 0 ? out.substr(start) : out;
+}
+
+void CSDLPlayer::setBlockedDevices(const char* blockedEntriesUtf8)
+{
+	std::vector<std::string> entries;
+	if (blockedEntriesUtf8 != NULL && blockedEntriesUtf8[0] != '\0') {
+		const char* p = blockedEntriesUtf8;
+		while (*p != '\0') {
+			const char* end = p;
+			while (*end != '\0' && *end != '\n' && *end != '\r') {
+				end++;
+			}
+			if (end > p) {
+				std::string item(p, (size_t)(end - p));
+				std::string normalized = NormalizeLowerAscii(item.c_str());
+				if (!normalized.empty()) {
+					entries.push_back(std::move(normalized));
+				}
+			}
+			p = end;
+			while (*p == '\n' || *p == '\r') {
+				p++;
+			}
+		}
+	}
+	AcquireSRWLockExclusive(&m_blockLock);
+	m_blockedEntries.swap(entries);
+	ReleaseSRWLockExclusive(&m_blockLock);
+}
+
+bool CSDLPlayer::isDeviceBlocked(const char* deviceId, const char* pairingFingerprint, const char* deviceName)
+{
+	std::string id = NormalizeLowerAscii(deviceId);
+	std::string fp = NormalizeLowerAscii(pairingFingerprint);
+	std::string nameKey;
+	std::string nameNorm = NormalizeLowerAscii(deviceName);
+	if (!nameNorm.empty()) {
+		nameKey = "name:" + nameNorm;
+	}
+	bool blocked = false;
+	AcquireSRWLockShared(&m_blockLock);
+	for (const std::string& entry : m_blockedEntries) {
+		if ((!id.empty() && entry == id) ||
+			(!fp.empty() && entry == fp) ||
+			(!nameKey.empty() && entry == nameKey)) {
+			blocked = true;
+			break;
+		}
+	}
+	ReleaseSRWLockShared(&m_blockLock);
+	return blocked;
+}
+
+bool CSDLPlayer::isRemoteAddressBlocked(const char* remoteAddress)
+{
+	std::string ip = NormalizeLowerAscii(remoteAddress);
+	if (ip.empty()) {
+		return false;
+	}
+	std::string ipKey = "ip:" + ip;
+	bool blocked = false;
+	AcquireSRWLockShared(&m_blockLock);
+	for (const std::string& entry : m_blockedEntries) {
+		if (entry == ipKey || entry == ip) {
+			blocked = true;
+			break;
+		}
+	}
+	ReleaseSRWLockShared(&m_blockLock);
+	return blocked;
+}
+
+void CSDLPlayer::setPendingRemoteIp(const char* remoteIp)
+{
+	CAutoLock oLock(m_mutexVideo, "pendingRemoteIp");
+	strncpy_s(m_pendingRemoteIp, sizeof(m_pendingRemoteIp),
+		remoteIp != NULL ? remoteIp : "", _TRUNCATE);
+}
+
+void CSDLPlayer::recordPendingDeviceIdentity(const char* deviceName, const char* deviceId,
+	const char* model, const char* pairingFingerprint)
+{
+	UNREFERENCED_PARAMETER(deviceName);
+	CAutoLock oLock(m_mutexVideo, "pendingDeviceIdentity");
+	strncpy_s(m_pendingDeviceId, sizeof(m_pendingDeviceId),
+		deviceId != NULL ? deviceId : "", _TRUNCATE);
+	strncpy_s(m_pendingDeviceModel, sizeof(m_pendingDeviceModel),
+		model != NULL ? model : "", _TRUNCATE);
+	strncpy_s(m_pendingFingerprint, sizeof(m_pendingFingerprint),
+		pairingFingerprint != NULL ? pairingFingerprint : "", _TRUNCATE);
+}
+
 void CSDLPlayer::resetView()
 {
 	InterlockedExchange(&m_zoomResetPending, 1);
@@ -907,6 +1084,12 @@ bool CSDLPlayer::generateSessionAirPlayPin()
 bool CSDLPlayer::requestPinApproval(const char* remoteAddress, const char* pin)
 {
 	if (m_callbacks.pinRequest == NULL || pin == NULL || strlen(pin) != 4) {
+		return false;
+	}
+	// Never show a PIN prompt (including on-demand PIN) for blocked devices.
+	if (isRemoteAddressBlocked(remoteAddress)) {
+		DebugLogger::Write("connection", "suppressed PIN request for blocked address %s",
+			remoteAddress != NULL ? remoteAddress : "(null)");
 		return false;
 	}
 
@@ -1151,8 +1334,10 @@ void CSDLPlayer::resetSenderVolume()
 // Network thread. The session is opened and closed here, at once, for
 // everything the media callbacks touch; the render thread follows the record
 // left under m_mutexVideo when it gets to it.
-void CSDLPlayer::setConnected(bool connected, const char* deviceName)
+void CSDLPlayer::setConnected(bool connected, const char* deviceName, const char* deviceId)
 {
+	// Always clear video freeze across disconnect / reconnect boundaries.
+	InterlockedExchange(&m_videoFrozen, 0);
 	{
 		CAutoLock oLock(m_mutexPinApproval, "sessionIdle");
 		if (isShuttingDown()) {
@@ -1186,6 +1371,17 @@ void CSDLPlayer::setConnected(bool connected, const char* deviceName)
 			m_netSessionSerial++;
 			strncpy_s(m_netDeviceName, sizeof(m_netDeviceName),
 				deviceName != NULL ? deviceName : "", _TRUNCATE);
+			const char* effectiveId = (deviceId != NULL && deviceId[0] != '\0')
+				? deviceId : m_pendingDeviceId;
+			strncpy_s(m_netDeviceId, sizeof(m_netDeviceId), effectiveId, _TRUNCATE);
+			strncpy_s(m_netDeviceModel, sizeof(m_netDeviceModel), m_pendingDeviceModel, _TRUNCATE);
+			strncpy_s(m_netPairingFingerprint, sizeof(m_netPairingFingerprint), m_pendingFingerprint, _TRUNCATE);
+			strncpy_s(m_netRemoteIp, sizeof(m_netRemoteIp), m_pendingRemoteIp, _TRUNCATE);
+		} else {
+			m_pendingDeviceId[0] = '\0';
+			m_pendingDeviceModel[0] = '\0';
+			m_pendingFingerprint[0] = '\0';
+			m_pendingRemoteIp[0] = '\0';
 		}
 		// Nothing staged for one session may reach the screen in another.
 		freeStagingBuffer();
@@ -1274,6 +1470,20 @@ void CSDLPlayer::beginSession(const char* deviceName)
 
 	if (m_callbacks.connectionChanged != NULL && !isShuttingDown()) {
 		m_callbacks.connectionChanged(1, m_connectedDeviceName);
+	}
+	if (m_callbacks.deviceInfoChanged != NULL && !isShuttingDown()) {
+		char devId[sizeof(m_netDeviceId)] = {};
+		char devModel[sizeof(m_netDeviceModel)] = {};
+		char devFp[sizeof(m_netPairingFingerprint)] = {};
+		char devIp[sizeof(m_netRemoteIp)] = {};
+		{
+			CAutoLock oLock(m_mutexVideo, "deviceInfo");
+			memcpy(devId, m_netDeviceId, sizeof(devId));
+			memcpy(devModel, m_netDeviceModel, sizeof(devModel));
+			memcpy(devFp, m_netPairingFingerprint, sizeof(devFp));
+			memcpy(devIp, m_netRemoteIp, sizeof(devIp));
+		}
+		m_callbacks.deviceInfoChanged(m_connectedDeviceName, devId, devModel, devFp, devIp);
 	}
 }
 
@@ -1399,7 +1609,16 @@ void CSDLPlayer::applyReceiverSettings()
 	const char* desiredName = CFgUtf8Utils::IsReceiverNameValid(m_frameConfig.deviceName)
 		? m_frameConfig.deviceName : m_serverName;
 	bool desiredPinEnabled = m_frameConfig.pinEnabled != 0;
+	bool desiredOnDemandPin = m_frameConfig.onDemandPin != 0;
 	bool desiredVideoStreaming = m_frameConfig.videoStreaming != 0;
+	if (desiredOnDemandPin != m_activeOnDemandPin) {
+		m_activeOnDemandPin = desiredOnDemandPin;
+		CAutoLock oLock(m_mutexServer, "updateOnDemandPin");
+		m_serverRequest.onDemandPin = desiredOnDemandPin;
+		m_onDemandPinUpdateValue = desiredOnDemandPin;
+		m_onDemandPinUpdateRequested = true;
+		SetEvent(m_serverWake);
+	}
 	unsigned int desiredDisplayWidth = 0;
 	unsigned int desiredDisplayHeight = 0;
 	getAdvertisedDisplaySize(m_frameConfig, desiredDisplayWidth, desiredDisplayHeight);
@@ -1410,7 +1629,44 @@ void CSDLPlayer::applyReceiverSettings()
 		desiredVideoStreaming != m_activeVideoStreaming;
 	// A restart ends whatever is playing.
 	const bool inUse = m_bConnected || m_videoStream.isActive();
+	const bool paused = InterlockedCompareExchange(&m_receptionPaused, 0, 0) != 0;
+	const int currentStatus = (int)(InterlockedCompareExchange(&m_serverStatus, 0, 0) & 0xFF);
 	ULONGLONG tick = GetTickCount64();
+
+	if (paused) {
+		// Never disconnect an active session; stop listening once idle.
+		if (!inUse && !isPinApprovalActive() && currentStatus != AP_SERVER_PAUSED) {
+			bool shouldWake = false;
+			{
+				CAutoLock oLock(m_mutexServer, "requestPause");
+				if (!m_serverPauseRequested) {
+					m_serverPauseRequested = true;
+					m_serverStartRequested = false;
+					m_remoteCommands = std::queue<std::string>();
+					shouldWake = true;
+				}
+			}
+			if (shouldWake) {
+				SetEvent(m_serverWake);
+			}
+		}
+		m_receiverSettingsPendingRestart = false;
+		InterlockedExchange(&m_restartRequested, 0);
+		return;
+	}
+
+	if (!inUse && currentStatus == AP_SERVER_PAUSED) {
+		setServerName(desiredName);
+		m_activePinEnabled = desiredPinEnabled;
+		m_activeDisplayWidth = desiredDisplayWidth;
+		m_activeDisplayHeight = desiredDisplayHeight;
+		m_activeVideoStreaming = desiredVideoStreaming;
+		requestServerStart(desiredPinEnabled, desiredDisplayWidth, desiredDisplayHeight,
+			desiredVideoStreaming, m_activeOnDemandPin);
+		m_receiverSettingsPendingRestart = false;
+		InterlockedExchange(&m_restartRequested, 0);
+		return;
+	}
 
 	if (!settingsDiffer) {
 		m_receiverSettingsPendingRestart = false;
@@ -1436,7 +1692,7 @@ void CSDLPlayer::applyReceiverSettings()
 		!isPinApprovalActive()) {
 		setServerName(m_pendingServerName);
 		requestServerStart(m_pendingPinEnabled, m_pendingDisplayWidth, m_pendingDisplayHeight,
-			m_pendingVideoStreaming);
+			m_pendingVideoStreaming, m_activeOnDemandPin);
 		m_receiverSettingsPendingRestart = false;
 		InterlockedExchange(&m_restartRequested, 0);
 	}
@@ -1445,7 +1701,7 @@ void CSDLPlayer::applyReceiverSettings()
 	// with its current settings.
 	if (!inUse && InterlockedExchange(&m_restartRequested, 0) == 1) {
 		requestServerStart(m_activePinEnabled, m_activeDisplayWidth, m_activeDisplayHeight,
-			m_activeVideoStreaming);
+			m_activeVideoStreaming, m_activeOnDemandPin);
 	}
 
 	// A registration that failed while Bonjour was busy or restarting, or
@@ -1455,13 +1711,20 @@ void CSDLPlayer::applyReceiverSettings()
 		(InterlockedCompareExchange(&m_serverStatus, 0, 0) & 0xFF) == AP_SERVER_OFFLINE &&
 		tick - m_serverStartRequestTick >= SERVER_RETRY_INTERVAL_MS) {
 		requestServerStart(m_activePinEnabled, m_activeDisplayWidth, m_activeDisplayHeight,
-			m_activeVideoStreaming);
+			m_activeVideoStreaming, m_activeOnDemandPin);
 	}
 }
 
 void CSDLPlayer::requestRestart()
 {
+	InterlockedExchange(&m_receptionPaused, 0);
 	InterlockedExchange(&m_restartRequested, 1);
+	SetEvent(m_renderWake);
+}
+
+void CSDLPlayer::setPaused(bool paused)
+{
+	InterlockedExchange(&m_receptionPaused, paused ? 1 : 0);
 	SetEvent(m_renderWake);
 }
 
@@ -1884,11 +2147,24 @@ void CSDLPlayer::renderFrame(bool uploadDue)
 		}
 	}
 
-	// 3. Render video texture (GPU handles scaling)
+	// 3. Render video texture (GPU handles scaling, flip, and rotation)
 	const bool showVideo = m_bConnected && !m_senderPaused;
+	bool screenFlipH = false;
+	bool screenFlipV = false;
+	{
+		CAutoLock oLock(m_mutexVideo, "renderFlip");
+		screenFlipH = m_flipH;
+		screenFlipV = m_flipV;
+	}
+	bool sdlFlipH = false;
+	bool sdlFlipV = false;
+	ComputeSdlFlipForScreenFlip((int)m_appliedRotation, screenFlipH, screenFlipV, &sdlFlipH, &sdlFlipV);
+	const SDL_RendererFlip sdlFlip = (SDL_RendererFlip)(
+		(sdlFlipH ? SDL_FLIP_HORIZONTAL : 0) | (sdlFlipV ? SDL_FLIP_VERTICAL : 0));
+
 	if (showVideo && m_videoTexture != NULL && m_videoTextureHasFrame) {
 		if (SDL_RenderCopyEx(m_renderer, m_videoTexture, NULL, &m_displayRect,
-			(double)m_appliedRotation, NULL, SDL_FLIP_NONE) != 0) {
+			(double)m_appliedRotation, NULL, sdlFlip) != 0) {
 			DebugLogger::Write("video", "SDL_RenderCopyEx failed: %s", SDL_GetError());
 			m_videoTextureHasFrame = false;
 			m_videoRetryTick = GetTickCount64() + VIDEO_RETRY_MS;
@@ -1914,7 +2190,8 @@ void CSDLPlayer::renderFrame(bool uploadDue)
 			calculateScreenCastCaptureBounds(m_frameConfig.screenCastCrop != 0),
 			renderWidth, renderHeight, (int)m_appliedRotation,
 			showVideo, viewVisible, minimized,
-			InterlockedCompareExchange(&m_capturePrivacyActive, 0, 0) != 0);
+			InterlockedCompareExchange(&m_capturePrivacyActive, 0, 0) != 0,
+			sdlFlip);
 	}
 
 	// 4. Present (no VSync - immediate display for lowest latency)
@@ -2106,6 +2383,40 @@ bool CSDLPlayer::allocateStagingBuffer(int width, int height)
 }
 
 // m_mutexVideo held.
+bool CSDLPlayer::ensureAdjustedBuffer(int width, int height)
+{
+	if (m_yuvAdjustedWidth == width && m_yuvAdjustedHeight == height &&
+		m_yuvAdjustedPlane[0] != NULL && m_yuvAdjustedPlane[1] != NULL && m_yuvAdjustedPlane[2] != NULL) {
+		return true;
+	}
+	for (int p = 0; p < 3; p++) {
+		if (m_yuvAdjustedPlane[p] != NULL) {
+			_aligned_free(m_yuvAdjustedPlane[p]);
+			m_yuvAdjustedPlane[p] = NULL;
+		}
+	}
+	const int chromaWidth = (width + 1) / 2;
+	const int chromaHeight = (height + 1) / 2;
+	m_yuvAdjustedPlane[0] = (uint8_t*)_aligned_malloc((size_t)width * height, 32);
+	m_yuvAdjustedPlane[1] = (uint8_t*)_aligned_malloc((size_t)chromaWidth * chromaHeight, 32);
+	m_yuvAdjustedPlane[2] = (uint8_t*)_aligned_malloc((size_t)chromaWidth * chromaHeight, 32);
+	if (m_yuvAdjustedPlane[0] == NULL || m_yuvAdjustedPlane[1] == NULL || m_yuvAdjustedPlane[2] == NULL) {
+		for (int p = 0; p < 3; p++) {
+			if (m_yuvAdjustedPlane[p] != NULL) {
+				_aligned_free(m_yuvAdjustedPlane[p]);
+				m_yuvAdjustedPlane[p] = NULL;
+			}
+		}
+		m_yuvAdjustedWidth = 0;
+		m_yuvAdjustedHeight = 0;
+		return false;
+	}
+	m_yuvAdjustedWidth = width;
+	m_yuvAdjustedHeight = height;
+	return true;
+}
+
+// m_mutexVideo held.
 void CSDLPlayer::freeStagingBuffer()
 {
 	for (int p = 0; p < 3; p++) {
@@ -2113,9 +2424,15 @@ void CSDLPlayer::freeStagingBuffer()
 			_aligned_free(m_yuvPlane[p]);
 			m_yuvPlane[p] = NULL;
 		}
+		if (m_yuvAdjustedPlane[p] != NULL) {
+			_aligned_free(m_yuvAdjustedPlane[p]);
+			m_yuvAdjustedPlane[p] = NULL;
+		}
 	}
 	m_yuvWidth = 0;
 	m_yuvHeight = 0;
+	m_yuvAdjustedWidth = 0;
+	m_yuvAdjustedHeight = 0;
 	m_yuvHasFrame = false;
 	InterlockedExchange(&m_yuvReady, 0);
 	m_qpcFrameArrival = 0;
@@ -2146,6 +2463,13 @@ void CSDLPlayer::outputVideo(SFgVideoFrame* data)
 		}
 		// Video that arrives means the sender resumed, announced or not.
 		m_netVideoPaused = false;
+
+		// While frozen, keep the displayed frame untouched without counting drops.
+		if (m_yuvHasFrame && InterlockedCompareExchange(&m_videoFrozen, 0, 0) != 0) {
+			m_totalFrames++;
+			m_totalBytes += data->encodedDataLen;
+			return;
+		}
 
 		// The buffer follows the stream; the render thread makes its texture
 		// follow the buffer when it uploads.
@@ -2243,12 +2567,24 @@ bool CSDLPlayer::uploadStagedFrame(LONGLONG& arrivalQpc)
 		return false;
 	}
 
-	// Upload raw YUV planes to GPU (GPU shader does colorspace conversion + scaling)
+	// Upload raw YUV planes to GPU (or LUT-adjusted copy when color adjustments are active).
 	const int chromaPitch = (m_yuvWidth + 1) / 2;
+	const uint8_t* uploadY = m_yuvPlane[0];
+	const uint8_t* uploadU = m_yuvPlane[1];
+	const uint8_t* uploadV = m_yuvPlane[2];
+	if (!m_colorLut.isIdentity && ensureAdjustedBuffer(m_yuvWidth, m_yuvHeight)) {
+		ApplyYuvColorLutPlanes(
+			m_yuvPlane[0], m_yuvPlane[1], m_yuvPlane[2],
+			m_yuvAdjustedPlane[0], m_yuvAdjustedPlane[1], m_yuvAdjustedPlane[2],
+			m_yuvWidth, m_yuvHeight, m_colorLut);
+		uploadY = m_yuvAdjustedPlane[0];
+		uploadU = m_yuvAdjustedPlane[1];
+		uploadV = m_yuvAdjustedPlane[2];
+	}
 	if (SDL_UpdateYUVTexture(m_videoTexture, NULL,
-		m_yuvPlane[0], m_yuvWidth,
-		m_yuvPlane[1], chromaPitch,
-		m_yuvPlane[2], chromaPitch) != 0) {
+		uploadY, m_yuvWidth,
+		uploadU, chromaPitch,
+		uploadV, chromaPitch) != 0) {
 		// The frame stays staged and is tried again after a pause.
 		DebugLogger::Write("video", "SDL_UpdateYUVTexture failed: %s", SDL_GetError());
 		m_videoRetryTick = GetTickCount64() + VIDEO_RETRY_MS;
@@ -2261,9 +2597,9 @@ bool CSDLPlayer::uploadStagedFrame(LONGLONG& arrivalQpc)
 	// keep playing even if OBS output needs to recreate a texture.
 	if (m_cleanFeed.IsEnabled()) {
 		m_cleanFeed.UploadYUV(m_yuvWidth, m_yuvHeight,
-			m_yuvPlane[0], m_yuvWidth,
-			m_yuvPlane[1], chromaPitch,
-			m_yuvPlane[2], chromaPitch);
+			uploadY, m_yuvWidth,
+			uploadU, chromaPitch,
+			uploadV, chromaPitch);
 	}
 
 	// A frame uploaded again after a reset is neither new nor late.
@@ -2310,10 +2646,22 @@ void CSDLPlayer::uploadCleanFeedFrame()
 		return;
 	}
 	const int chromaPitch = (m_yuvWidth + 1) / 2;
+	const uint8_t* uploadY = m_yuvPlane[0];
+	const uint8_t* uploadU = m_yuvPlane[1];
+	const uint8_t* uploadV = m_yuvPlane[2];
+	if (!m_colorLut.isIdentity && ensureAdjustedBuffer(m_yuvWidth, m_yuvHeight)) {
+		ApplyYuvColorLutPlanes(
+			m_yuvPlane[0], m_yuvPlane[1], m_yuvPlane[2],
+			m_yuvAdjustedPlane[0], m_yuvAdjustedPlane[1], m_yuvAdjustedPlane[2],
+			m_yuvWidth, m_yuvHeight, m_colorLut);
+		uploadY = m_yuvAdjustedPlane[0];
+		uploadU = m_yuvAdjustedPlane[1];
+		uploadV = m_yuvAdjustedPlane[2];
+	}
 	if (m_cleanFeed.UploadYUV(m_yuvWidth, m_yuvHeight,
-		m_yuvPlane[0], m_yuvWidth,
-		m_yuvPlane[1], chromaPitch,
-		m_yuvPlane[2], chromaPitch)) {
+		uploadY, m_yuvWidth,
+		uploadU, chromaPitch,
+		uploadV, chromaPitch)) {
 		requestRedraw();
 	}
 }
@@ -2883,31 +3231,38 @@ void CSDLPlayer::sdlAudioCallback(void* userdata, Uint8* stream, int len)
 
 	// Track peak level for this buffer
 	float bufferPeak = 0.0f;
-	const float gain = pThis->m_senderGain * (float)pThis->m_localVolume / (float)SDL_MIX_MAXVOLUME;
+	const bool freezeMuted =
+		InterlockedCompareExchange(&pThis->m_videoFrozen, 0, 0) != 0 &&
+		InterlockedCompareExchange(&pThis->m_freezeMuteAudio, 0, 0) != 0;
+	const float gain = freezeMuted
+		? 0.0f
+		: pThis->m_senderGain * (float)pThis->m_localVolume / (float)SDL_MIX_MAXVOLUME;
 
-	// Process audio frames from queue
+	// Process audio frames from queue (still consumed while muted so unfreeze stays in sync)
 	while (!pThis->m_queueAudio.empty() && needLen > 0)
 	{
 		SAudioFrame* pAudioFrame = pThis->m_queueAudio.front();
 		int pos = pAudioFrame->dataTotal - pAudioFrame->dataLeft;
 		int readLen = min((int)pAudioFrame->dataLeft, needLen);
 
-		Sint16* src = (Sint16*)(pAudioFrame->data + pos);
-		Sint16* dst = (Sint16*)(stream + streamPos);
-		int numSamples = readLen / 2;
+		if (!freezeMuted) {
+			Sint16* src = (Sint16*)(pAudioFrame->data + pos);
+			Sint16* dst = (Sint16*)(stream + streamPos);
+			int numSamples = readLen / 2;
 
-		for (int i = 0; i < numSamples; i++) {
-			int absSrc = (src[i] < 0) ? -src[i] : src[i];
-			float level = absSrc / 32768.0f;
-			if (level > bufferPeak) {
-				bufferPeak = level;
+			for (int i = 0; i < numSamples; i++) {
+				int absSrc = (src[i] < 0) ? -src[i] : src[i];
+				float level = absSrc / 32768.0f;
+				if (level > bufferPeak) {
+					bufferPeak = level;
+				}
+
+				int sample = (int)lrintf((float)src[i] * gain);
+				if (sample > 32767) sample = 32767;
+				else if (sample < -32768) sample = -32768;
+
+				dst[i] = (Sint16)sample;
 			}
-
-			int sample = (int)lrintf((float)src[i] * gain);
-			if (sample > 32767) sample = 32767;
-			else if (sample < -32768) sample = -32768;
-
-			dst[i] = (Sint16)sample;
 		}
 
 		pAudioFrame->dataLeft -= readLen;
@@ -2952,6 +3307,13 @@ void CSDLPlayer::coverArtChanged(const unsigned char* data, int size)
 	}
 }
 
+void CSDLPlayer::audioProgressChanged(unsigned int start, unsigned int curr, unsigned int end)
+{
+	if (m_callbacks.audioProgressChanged != NULL && !isShuttingDown()) {
+		m_callbacks.audioProgressChanged(start, curr, end);
+	}
+}
+
 void CSDLPlayer::setVolume(float dbVolume)
 {
 	// The sender reports its volume slider as attenuation: 0 dB is full,
@@ -2968,4 +3330,78 @@ void CSDLPlayer::setVolume(float dbVolume)
 	}
 	m_senderGain = powf(10.0f, dbVolume / 20.0f);
 	m_deviceVolumeNormalized = (dbVolume - AIRPLAY_MIN_DB) / -AIRPLAY_MIN_DB;
+}
+
+int CSDLPlayer::copyCurrentFrameBgra(uint8_t* outBgra, int capacity, int* outWidth, int* outHeight)
+{
+	if (outWidth != NULL) *outWidth = 0;
+	if (outHeight != NULL) *outHeight = 0;
+
+	int srcWidth = 0;
+	int srcHeight = 0;
+	std::vector<uint8_t> yCopy;
+	std::vector<uint8_t> uCopy;
+	std::vector<uint8_t> vCopy;
+	int chromaWidth = 0;
+	int chromaHeight = 0;
+	bool flipH = false;
+	bool flipV = false;
+	YuvColorLut lut = BuildYuvColorLut(0.0f, 1.0f, 1.0f);
+
+	{
+		CAutoLock oLock(m_mutexVideo, "copyCurrentFrameBgra");
+		if (!m_yuvHasFrame || m_yuvWidth <= 0 || m_yuvHeight <= 0 ||
+			m_yuvPlane[0] == NULL || m_yuvPlane[1] == NULL || m_yuvPlane[2] == NULL) {
+			return 0;
+		}
+		srcWidth = m_yuvWidth;
+		srcHeight = m_yuvHeight;
+		flipH = m_flipH;
+		flipV = m_flipV;
+		lut = m_colorLut;
+		if ((long long)srcWidth * (long long)srcHeight * 4 > (long long)INT_MAX) {
+			return 0;
+		}
+		if (outBgra != NULL) {
+			chromaWidth = (srcWidth + 1) / 2;
+			chromaHeight = (srcHeight + 1) / 2;
+			const size_t ySize = (size_t)srcWidth * (size_t)srcHeight;
+			const size_t uvSize = (size_t)chromaWidth * (size_t)chromaHeight;
+			yCopy.resize(ySize);
+			uCopy.resize(uvSize);
+			vCopy.resize(uvSize);
+			memcpy(yCopy.data(), m_yuvPlane[0], ySize);
+			memcpy(uCopy.data(), m_yuvPlane[1], uvSize);
+			memcpy(vCopy.data(), m_yuvPlane[2], uvSize);
+		}
+	}
+
+	const int rotation = (int)InterlockedCompareExchange(&m_rotationAngle, 0, 0);
+	int dstWidth = 0;
+	int dstHeight = 0;
+	const int requiredBytes = srcWidth * srcHeight * 4;
+	if (outBgra == NULL) {
+		ConvertYuv420pToBgraAdjusted(NULL, 0, NULL, 0, NULL, 0,
+			srcWidth, srcHeight, rotation, flipH, flipV, NULL, NULL, &dstWidth, &dstHeight);
+		if (outWidth != NULL) *outWidth = dstWidth;
+		if (outHeight != NULL) *outHeight = dstHeight;
+		return requiredBytes;
+	}
+	if (capacity < requiredBytes) {
+		return 0;
+	}
+
+	ConvertYuv420pToBgraAdjusted(
+		yCopy.data(), srcWidth,
+		uCopy.data(), chromaWidth,
+		vCopy.data(), chromaWidth,
+		srcWidth, srcHeight,
+		rotation,
+		flipH, flipV,
+		lut.isIdentity ? NULL : &lut,
+		outBgra,
+		&dstWidth, &dstHeight);
+	if (outWidth != NULL) *outWidth = dstWidth;
+	if (outHeight != NULL) *outHeight = dstHeight;
+	return requiredBytes;
 }

@@ -42,6 +42,9 @@ public:
 	virtual void coverArtChanged(const unsigned char* data, int size);
 	virtual void remoteControlChanged(bool available);
 	virtual void audioFlushed(const char* remoteName, const char* remoteDeviceId);
+	virtual void audioProgressChanged(unsigned int start, unsigned int curr, unsigned int end,
+		const char* remoteName, const char* remoteDeviceId);
+	virtual void sessionAddressChanged(const char* remoteAddress);
 
 	virtual bool videoPlay(const char* url, double startSeconds);
 	virtual void videoStop();

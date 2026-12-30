@@ -1,0 +1,631 @@
+<UserControl x:Class="AirPlayServer.HomePage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             FontFamily="{StaticResource AppFont}"
+             SizeChanged="Page_SizeChanged">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel MaxWidth="1080" Margin="32,22,32,28" VerticalAlignment="Top">
+            <!-- シンプルなタイトル＋ブランドアイコン＋1行説明（右上重複ピルは削除） -->
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,14" VerticalAlignment="Center">
+                <Image Source="pack://application:,,,/Assets/iCasting.png" Width="34" Height="34"
+                       RenderOptions.BitmapScalingMode="HighQuality"
+                       VerticalAlignment="Center" Margin="0,0,12,0"
+                       AutomationProperties.Name="iCasting アイコン"/>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="ホーム" FontSize="26" FontWeight="SemiBold"/>
+                    <TextBlock Style="{StaticResource Description}" FontSize="13" Margin="0,2,0,0"
+                               Text="接続状態の確認と画面ミラーリングの待機"/>
+                </StackPanel>
+            </StackPanel>
+
+            <!-- 落ち着いた Win11 風ステータスバナー（待機状態・受信機名を 1 か所に集約） -->
+            <Border x:Name="HeroStatusBanner" CornerRadius="8" Padding="16,13" Margin="0,0,0,12"
+                    Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                <DockPanel>
+                    <Border x:Name="HeroReceiverChip" DockPanel.Dock="Right" Style="{StaticResource StatusPill}"
+                            VerticalAlignment="Center" Padding="10,4" Margin="12,0,0,0">
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse x:Name="HeroStatusDot" Width="7" Height="7" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBlock x:Name="HeroReceiverChipText" FontSize="12" FontWeight="SemiBold"
+                                       VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Grid Width="42" Height="42" Margin="0,0,13,0" VerticalAlignment="Center">
+                            <Ellipse x:Name="PulseRingOuter" Width="42" Height="42"
+                                     Stroke="{DynamicResource AccentFillColorDefaultBrush}"
+                                     StrokeThickness="1.2" Opacity="0"
+                                     RenderTransformOrigin="0.5,0.5">
+                                <Ellipse.RenderTransform>
+                                    <ScaleTransform x:Name="PulseScaleOuter" ScaleX="0.82" ScaleY="0.82"/>
+                                </Ellipse.RenderTransform>
+                            </Ellipse>
+                            <Ellipse x:Name="PulseRingInner" Width="36" Height="36"
+                                     Stroke="{DynamicResource AccentFillColorDefaultBrush}"
+                                     StrokeThickness="1.5" Opacity="0"
+                                     RenderTransformOrigin="0.5,0.5">
+                                <Ellipse.RenderTransform>
+                                    <ScaleTransform x:Name="PulseScaleInner" ScaleX="0.86" ScaleY="0.86"/>
+                                </Ellipse.RenderTransform>
+                            </Ellipse>
+                            <Ellipse x:Name="HeroIconTint" Width="32" Height="32" Opacity="0.14"
+                                     HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="HeroIconGlyph" FontFamily="{StaticResource IconFont}"
+                                       Text="&#xEC15;" FontSize="16"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Grid>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock x:Name="HeroStatusTitle" FontSize="15.5" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="HeroStatusDetail" Style="{StaticResource Description}"
+                                       FontSize="12" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- 環境チェック通知バナー（右上の × で非表示可能） -->
+            <Border x:Name="EnvironmentBanner" Style="{StaticResource InfoBanner}" Visibility="Collapsed"
+                    Margin="0,0,0,12">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Style="{StaticResource SubtleCloseButton}"
+                            VerticalAlignment="Top" Margin="6,-2,-4,0"
+                            Click="DismissBanner_Click"
+                            AutomationProperties.Name="この通知を閉じる"
+                            ToolTip="このセッション中は非表示">
+                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE711;" FontSize="10"/>
+                    </Button>
+                    <TextBlock x:Name="BannerIcon" DockPanel.Dock="Left" FontFamily="{StaticResource IconFont}"
+                               Text="&#xE7BA;" FontSize="16" VerticalAlignment="Center" Margin="0,0,12,0"
+                               Foreground="{DynamicResource SystemFillColorCautionBrush}"/>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
+                                Margin="12,0,0,0">
+                        <Button x:Name="BannerActionButton" Padding="12,5" Click="BannerAction_Click"
+                                Style="{DynamicResource AccentButtonStyle}"/>
+                        <Button x:Name="BannerSecondaryButton" Content="通知しない" Padding="10,5" Margin="6,0,0,0"
+                                Visibility="Collapsed" Click="IgnoreVpn_Click"
+                                ToolTip="この仮想アダプターの VPN 警告を非表示（設定から解除可能）"/>
+                        <Button Content="詳細" Padding="10,5" Margin="6,0,0,0"
+                                Click="OpenDiagnostics_Click"/>
+                    </StackPanel>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock x:Name="BannerTitle" FontWeight="SemiBold" FontSize="13" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="BannerDetail" Style="{StaticResource Description}" FontSize="12" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- オーディオ専用（AirPlay スピーカー）音楽プレイヤーカード -->
+            <Border x:Name="AudioCard" CornerRadius="10" ClipToBounds="True" Margin="0,0,0,14"
+                    BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                    Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                    Visibility="Collapsed">
+                <Grid>
+                    <Image x:Name="CoverBackdropImage" Stretch="UniformToFill" Opacity="0.28" IsHitTestVisible="False">
+                        <Image.Effect>
+                            <BlurEffect Radius="42"/>
+                        </Image.Effect>
+                    </Image>
+                    <Border IsHitTestVisible="False">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                <GradientStop Color="#99000000" Offset="0"/>
+                                <GradientStop Color="#66000000" Offset="0.5"/>
+                                <GradientStop Color="#AA000000" Offset="1"/>
+                            </LinearGradientBrush>
+                        </Border.Background>
+                    </Border>
+
+                    <StackPanel Margin="22,20,22,18">
+                        <DockPanel Margin="0,0,0,14">
+                            <Border DockPanel.Dock="Left" Width="116" Height="116" CornerRadius="9" ClipToBounds="True"
+                                    Background="#33FFFFFF" BorderBrush="#44FFFFFF" BorderThickness="1">
+                                <Grid>
+                                    <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE8D6;" FontSize="40"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"
+                                               Foreground="#99FFFFFF"/>
+                                    <Image x:Name="CoverImage" Stretch="UniformToFill"
+                                           RenderOptions.BitmapScalingMode="HighQuality"
+                                           AutomationProperties.Name="アルバムアート"/>
+                                </Grid>
+                            </Border>
+                            <StackPanel VerticalAlignment="Center" Margin="18,0,0,0">
+                                <Border CornerRadius="10" Padding="9,2" HorizontalAlignment="Left"
+                                        Background="#33FFFFFF" Margin="0,0,0,8">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Ellipse x:Name="AudioPulseDot" Width="6" Height="6" Fill="#4EE69E"
+                                                 VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <TextBlock x:Name="AudioHeaderText" FontSize="11" Foreground="White"
+                                                   VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Border>
+                                <TextBlock x:Name="TrackTitleText" FontWeight="Bold" FontSize="20" Foreground="White"
+                                           TextTrimming="CharacterEllipsis"
+                                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                                <TextBlock x:Name="TrackArtistText" FontSize="13" Foreground="#E0FFFFFF"
+                                           TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
+                                <TextBlock x:Name="TrackAlbumText" FontSize="12" Foreground="#B3FFFFFF"
+                                           TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                            </StackPanel>
+                        </DockPanel>
+
+                        <StackPanel x:Name="AudioProgressPanel" Visibility="Collapsed" Margin="0,0,0,12">
+                            <ProgressBar x:Name="AudioProgressBar" Minimum="0" Maximum="1" Height="4"
+                                         Background="#44FFFFFF" Foreground="{DynamicResource AccentFillColorDefaultBrush}"
+                                         BorderThickness="0"/>
+                            <DockPanel Margin="0,5,0,0">
+                                <TextBlock x:Name="AudioDurationText" DockPanel.Dock="Right" FontSize="11" Foreground="#CCFFFFFF"/>
+                                <TextBlock x:Name="AudioElapsedText" FontSize="11" Foreground="#CCFFFFFF"/>
+                            </DockPanel>
+                        </StackPanel>
+
+                        <StackPanel x:Name="RemoteControls" Visibility="Collapsed" Margin="0,0,0,12">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                <Button Tag="previtem" Click="RemoteCommand_Click" Padding="14,8"
+                                        AutomationProperties.Name="前の曲" ToolTip="前の曲">
+                                    <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE892;" FontSize="15"/>
+                                </Button>
+                                <Button Tag="playpause" Click="RemoteCommand_Click" Padding="20,8" Margin="10,0"
+                                        Style="{DynamicResource AccentButtonStyle}"
+                                        AutomationProperties.Name="再生 / 一時停止" ToolTip="再生 / 一時停止">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE768;" FontSize="15"/>
+                                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE769;" FontSize="15" Margin="2,0,0,0"/>
+                                    </StackPanel>
+                                </Button>
+                                <Button Tag="nextitem" Click="RemoteCommand_Click" Padding="14,8"
+                                        AutomationProperties.Name="次の曲" ToolTip="次の曲">
+                                    <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE893;" FontSize="15"/>
+                                </Button>
+                            </StackPanel>
+                            <DockPanel Margin="0,10,0,0">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                    <Button Tag="volumedown" Click="RemoteCommand_Click" Padding="10,5"
+                                            AutomationProperties.Name="デバイスの音量を下げる" ToolTip="デバイスの音量を下げる">
+                                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE738;"/>
+                                    </Button>
+                                    <Button Tag="volumeup" Click="RemoteCommand_Click" Padding="10,5" Margin="4,0,0,0"
+                                            AutomationProperties.Name="デバイスの音量を上げる" ToolTip="デバイスの音量を上げる">
+                                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE710;"/>
+                                    </Button>
+                                </StackPanel>
+                                <TextBlock x:Name="SenderVolumeText" Foreground="#E0FFFFFF" FontSize="12"
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                            </DockPanel>
+                        </StackPanel>
+
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                                <DockPanel>
+                                    <TextBlock x:Name="AudioVolumeText" DockPanel.Dock="Right" Foreground="#E0FFFFFF"
+                                               FontSize="12" VerticalAlignment="Center"/>
+                                    <TextBlock Text="この PC の音量" Foreground="White" FontSize="12"/>
+                                </DockPanel>
+                                <DockPanel Margin="0,5,0,0">
+                                    <TextBlock DockPanel.Dock="Left" FontFamily="{StaticResource IconFont}" Text="&#xE767;"
+                                               Foreground="White" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                    <Slider x:Name="AudioVolumeSlider" Minimum="0" Maximum="100" IsSnapToTickEnabled="True"
+                                            TickFrequency="1" ValueChanged="AudioVolume_ValueChanged" VerticalAlignment="Center"
+                                            AutomationProperties.Name="この PC の音量"/>
+                                </DockPanel>
+                                <Grid Margin="26,5,0,0" Height="4">
+                                    <Border CornerRadius="2" Background="#33FFFFFF"/>
+                                    <ProgressBar x:Name="AudioLevelMeter" Minimum="0" Maximum="1" Height="4"
+                                                 Background="Transparent" BorderThickness="0"
+                                                 Foreground="#4EE69E"
+                                                 ToolTip="現在の音声入力レベル"/>
+                                </Grid>
+                            </StackPanel>
+                            <Button Grid.Column="1" VerticalAlignment="Bottom" Click="Disconnect_Click"
+                                    Style="{StaticResource DangerButton}" Padding="14,7">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE711;" VerticalAlignment="Center"/>
+                                    <TextBlock Text="切断" Margin="8,0,0,0"/>
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- 密度を整えた 6 タイルグリッド -->
+            <UniformGrid x:Name="TileGrid" Columns="3" Margin="0,0,-10,2">
+                <!-- タイル 1: 接続の受付（ON=アクセントブルーで受付中 / OFF=停止中） -->
+                <Border x:Name="Tile1" Style="{StaticResource OverviewTileCard}">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,8">
+                            <CheckBox x:Name="ReceptionAcceptToggle" DockPanel.Dock="Right"
+                                      Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center"
+                                      IsChecked="True"
+                                      Click="ReceptionAccept_Click"
+                                      AutomationProperties.Name="接続の受付"
+                                      ToolTip="オンで新規接続を受け付け、オフで一覧から非表示"/>
+                            <Grid Width="34" Height="34" HorizontalAlignment="Left">
+                                <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xEC15;" FontSize="24"
+                                           Foreground="#389CFF" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                                <Border x:Name="Tile1Badge" Width="15" Height="15" CornerRadius="7.5"
+                                        HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                        Background="{DynamicResource SystemFillColorSuccessBrush}"
+                                        BorderBrush="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderThickness="1.5">
+                                    <TextBlock x:Name="Tile1BadgeGlyph" FontFamily="{StaticResource IconFont}" Text="&#xE73E;"
+                                               FontSize="8" FontWeight="Bold" Foreground="White"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                            </Grid>
+                        </DockPanel>
+                        <TextBlock Text="接続の受付" FontSize="14" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="Tile1StatusText" Style="{StaticResource Description}" FontSize="12" Margin="0,3,0,0"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- タイル 2: Wi-Fi / 有線 LAN & ローカル IP -->
+                <Border x:Name="Tile2" Style="{StaticResource OverviewTileCard}">
+                    <StackPanel>
+                        <Grid Width="34" Height="34" HorizontalAlignment="Left" Margin="0,0,0,8">
+                            <TextBlock x:Name="NetworkKindIcon" FontFamily="{StaticResource IconFont}" Text="&#xE701;" FontSize="24"
+                                       Foreground="#389CFF" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                            <Border x:Name="Tile2Badge" Width="15" Height="15" CornerRadius="7.5"
+                                    HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                    Background="{DynamicResource SystemFillColorSuccessBrush}"
+                                    BorderBrush="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderThickness="1.5">
+                                <TextBlock x:Name="Tile2BadgeGlyph" FontFamily="{StaticResource IconFont}" Text="&#xE73E;"
+                                           FontSize="8" FontWeight="Bold" Foreground="White"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                        </Grid>
+                        <TextBlock x:Name="NetworkKindLabel" Text="接続中の Wi-Fi" FontSize="14" FontWeight="SemiBold"/>
+                        <Button Style="{StaticResource CopyChipButton}" Padding="8,4" Margin="0,5,0,0"
+                                Click="CopyWifi_Click" ToolTip="クリックしてネットワーク名をコピー">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" FontFamily="{StaticResource IconFont}"
+                                           Text="&#xE8C8;" FontSize="10.5" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="6,0,0,0"/>
+                                <TextBlock x:Name="NetworkNameText" FontSize="12.5" FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis"/>
+                            </DockPanel>
+                        </Button>
+                        <Button x:Name="LocalIpButton" Style="{StaticResource CopyChipButton}" Padding="8,3" Margin="0,4,0,0"
+                                Click="CopyIp_Click" ToolTip="クリックしてローカル IP をコピー">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" FontFamily="{StaticResource IconFont}"
+                                           Text="&#xE8C8;" FontSize="10" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="6,0,0,0"/>
+                                <TextBlock DockPanel.Dock="Left" Text="IP" Style="{StaticResource Description}"
+                                           FontSize="10.5" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock x:Name="LocalIpText" FontSize="11.5" FontWeight="SemiBold"
+                                           HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                            </DockPanel>
+                        </Button>
+                        <TextBlock x:Name="CopyFeedbackText" Style="{StaticResource SuccessText}"
+                                   FontSize="10.5" Margin="0,3,0,0" Visibility="Collapsed"/>
+                        <TextBlock x:Name="LocationPrivacyHint" Style="{StaticResource Description}" FontSize="10.5"
+                                   Margin="0,3,0,0" Visibility="Collapsed"
+                                   Text="※ 正確な Wi-Fi 名は Windows の「位置情報」をオン"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- タイル 3: Apple Bonjour -->
+                <Button x:Name="Tile3" Style="{StaticResource OverviewTileButton}" Click="OpenDiagnostics_Click"
+                        ToolTip="環境チェックを開く">
+                    <StackPanel>
+                        <Grid Width="34" Height="34" HorizontalAlignment="Left" Margin="0,0,0,8">
+                            <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE968;" FontSize="24"
+                                       Foreground="#389CFF" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                            <Border x:Name="Tile3Badge" Width="15" Height="15" CornerRadius="7.5"
+                                    HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                    BorderBrush="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderThickness="1.5">
+                                <TextBlock x:Name="Tile3BadgeGlyph" FontFamily="{StaticResource IconFont}"
+                                           FontSize="8" FontWeight="Bold" Foreground="White"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                        </Grid>
+                        <TextBlock Text="Apple Bonjour" FontSize="14" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="Tile3StatusText" Style="{StaticResource Description}" FontSize="12" Margin="0,3,0,0"/>
+                    </StackPanel>
+                </Button>
+
+                <!-- タイル 4: ファイアウォールとネットワーク -->
+                <Button x:Name="Tile4" Style="{StaticResource OverviewTileButton}" Click="OpenDiagnostics_Click"
+                        ToolTip="環境チェックを開く">
+                    <StackPanel>
+                        <Grid Width="34" Height="34" HorizontalAlignment="Left" Margin="0,0,0,8">
+                            <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xEA18;" FontSize="24"
+                                       Foreground="#389CFF" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                            <Border x:Name="Tile4Badge" Width="15" Height="15" CornerRadius="7.5"
+                                    HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                    BorderBrush="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderThickness="1.5">
+                                <TextBlock x:Name="Tile4BadgeGlyph" FontFamily="{StaticResource IconFont}"
+                                           FontSize="8" FontWeight="Bold" Foreground="White"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                        </Grid>
+                        <TextBlock Text="ファイアウォールとネットワーク" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="Tile4StatusText" Style="{StaticResource Description}" FontSize="12" Margin="0,3,0,0"/>
+                    </StackPanel>
+                </Button>
+
+                <!-- タイル 5: VPN / 仮想ネットワーク -->
+                <Button x:Name="Tile5" Style="{StaticResource OverviewTileButton}" Click="OpenDiagnostics_Click"
+                        ToolTip="環境チェックを開く">
+                    <StackPanel>
+                        <Grid Width="34" Height="34" HorizontalAlignment="Left" Margin="0,0,0,8">
+                            <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE72E;" FontSize="24"
+                                       Foreground="#389CFF" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                            <Border x:Name="Tile5Badge" Width="15" Height="15" CornerRadius="7.5"
+                                    HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                    BorderBrush="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderThickness="1.5">
+                                <TextBlock x:Name="Tile5BadgeGlyph" FontFamily="{StaticResource IconFont}"
+                                           FontSize="8" FontWeight="Bold" Foreground="White"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                        </Grid>
+                        <TextBlock Text="VPN / 仮想ネットワーク" FontSize="14" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="Tile5StatusText" Style="{StaticResource Description}" FontSize="12" Margin="0,3,0,0"/>
+                    </StackPanel>
+                </Button>
+
+                <!-- タイル 6: 最近接続した端末 -->
+                <Button x:Name="Tile6" Style="{StaticResource OverviewTileButton}" Click="OpenHistory_Click"
+                        ToolTip="接続履歴を開く">
+                    <StackPanel>
+                        <Grid Width="34" Height="34" HorizontalAlignment="Left" Margin="0,0,0,8">
+                            <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE81C;" FontSize="24"
+                                       Foreground="#389CFF" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                        </Grid>
+                        <TextBlock Text="最近接続した端末" FontSize="14" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="Tile6StatusText" Style="{StaticResource Description}" FontSize="12" Margin="0,3,0,0"/>
+                    </StackPanel>
+                </Button>
+            </UniformGrid>
+
+            <!-- 接続手順ガイド（iOS 風オリジナル WPF ベクターイラスト 3 ステップ） -->
+            <StackPanel x:Name="StepsSection" Margin="0,12,0,12">
+                <TextBlock Text="接続手順" FontSize="15.5" FontWeight="SemiBold" Margin="2,0,0,9"/>
+                <UniformGrid x:Name="StepsGrid" Columns="3" Margin="0,0,-10,0">
+                    <Border x:Name="StepCard1" Style="{StaticResource Card}" Padding="14,12" Margin="0,0,10,8">
+                        <StackPanel>
+                            <Border CornerRadius="8" Padding="6" Margin="0,0,0,10"
+                                    Background="{DynamicResource SubtleFillColorSecondaryBrush}">
+                                <Viewbox Height="86" Stretch="Uniform">
+                                    <Canvas Width="140" Height="96">
+                                        <Rectangle Canvas.Left="36" Canvas.Top="4" Width="68" Height="88"
+                                                   RadiusX="13" RadiusY="13"
+                                                   Fill="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                                   Stroke="{DynamicResource ControlStrokeColorSecondaryBrush}" StrokeThickness="2"/>
+                                        <Rectangle Canvas.Left="58" Canvas.Top="10" Width="24" Height="6"
+                                                   RadiusX="3" RadiusY="3" Fill="#1F242D"/>
+                                        <Path Data="M 52,36 A 24,24 0 0 1 88,36" StrokeThickness="2.8"
+                                              Stroke="#389CFF" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                        <Path Data="M 58,43 A 16,16 0 0 1 82,43" StrokeThickness="2.8"
+                                              Stroke="#389CFF" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                        <Path Data="M 64,50 A 8,8 0 0 1 76,50" StrokeThickness="2.8"
+                                              Stroke="#389CFF" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                        <Ellipse Canvas.Left="67.5" Canvas.Top="54" Width="5" Height="5" Fill="#389CFF"/>
+                                        <Border Canvas.Left="43" Canvas.Top="64" Width="54" Height="18" CornerRadius="6"
+                                                Background="{DynamicResource SubtleFillColorTertiaryBrush}"
+                                                BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="4,0">
+                                                <Ellipse Width="5" Height="5" Fill="#2ECC71" VerticalAlignment="Center" Margin="0,0,3,0"/>
+                                                <TextBlock x:Name="Step1MiniSsidText" Text="Wi-Fi" FontSize="7.5" FontWeight="SemiBold"
+                                                           TextTrimming="CharacterEllipsis" MaxWidth="38" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </Canvas>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Orientation="Horizontal">
+                                <Border Style="{StaticResource StepCircle}" Width="20" Height="20" CornerRadius="10" Margin="0,0,7,0">
+                                    <TextBlock Text="1" FontSize="10.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <TextBlock x:Name="Step1Title" Text="同じ Wi-Fi に接続" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <TextBlock x:Name="Step1Detail" Style="{StaticResource Description}" FontSize="11.5" Margin="27,3,0,0"
+                                       Text="iPhone / iPad を同じ Wi-Fi に接続"/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border x:Name="StepCard2" Style="{StaticResource Card}" Padding="14,12" Margin="0,0,10,8">
+                        <StackPanel>
+                            <Border CornerRadius="8" Padding="6" Margin="0,0,0,10"
+                                    Background="{DynamicResource SubtleFillColorSecondaryBrush}">
+                                <Viewbox Height="86" Stretch="Uniform">
+                                    <Canvas Width="140" Height="96">
+                                        <Rectangle Canvas.Left="36" Canvas.Top="4" Width="68" Height="88"
+                                                   RadiusX="13" RadiusY="13"
+                                                   Fill="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                                   Stroke="{DynamicResource ControlStrokeColorSecondaryBrush}" StrokeThickness="2"/>
+                                        <Rectangle Canvas.Left="58" Canvas.Top="10" Width="24" Height="6"
+                                                   RadiusX="3" RadiusY="3" Fill="#1F242D"/>
+                                        <Rectangle Canvas.Left="43" Canvas.Top="24" Width="25" Height="25" RadiusX="6" RadiusY="6"
+                                                   Fill="#708090" Opacity="0.32"/>
+                                        <Ellipse Canvas.Left="47" Canvas.Top="28" Width="7" Height="7" Fill="#389CFF" Opacity="0.85"/>
+                                        <Ellipse Canvas.Left="57" Canvas.Top="28" Width="7" Height="7" Fill="#2ECC71" Opacity="0.8"/>
+                                        <Ellipse Canvas.Left="47" Canvas.Top="38" Width="7" Height="7" Fill="#F5A623" Opacity="0.8"/>
+                                        <Ellipse Canvas.Left="57" Canvas.Top="38" Width="7" Height="7" Fill="#9EA7B3" Opacity="0.7"/>
+                                        <Rectangle Canvas.Left="72" Canvas.Top="24" Width="25" Height="25" RadiusX="6" RadiusY="6"
+                                                   Fill="#708090" Opacity="0.26"/>
+                                        <Rectangle Canvas.Left="43" Canvas.Top="54" Width="25" Height="11" RadiusX="5.5" RadiusY="5.5"
+                                                   Fill="#708090" Opacity="0.26"/>
+                                        <Rectangle Canvas.Left="72" Canvas.Top="54" Width="11" Height="30" RadiusX="5" RadiusY="5"
+                                                   Fill="#708090" Opacity="0.28"/>
+                                        <Rectangle Canvas.Left="72" Canvas.Top="68" Width="11" Height="16" RadiusX="5" RadiusY="5"
+                                                   Fill="#FFFFFF" Opacity="0.75"/>
+                                        <Rectangle Canvas.Left="86" Canvas.Top="54" Width="11" Height="30" RadiusX="5" RadiusY="5"
+                                                   Fill="#708090" Opacity="0.28"/>
+                                        <Rectangle Canvas.Left="86" Canvas.Top="64" Width="11" Height="20" RadiusX="5" RadiusY="5"
+                                                   Fill="#FFFFFF" Opacity="0.75"/>
+                                        <Ellipse Canvas.Left="91" Canvas.Top="9" Width="9" Height="9" Fill="#389CFF"/>
+                                        <Line X1="95.5" Y1="17" X2="85" Y2="36" Stroke="#389CFF" StrokeThickness="2.6"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                        <Polyline Points="80,31 84.5,37 91,33.5" Stroke="#389CFF" StrokeThickness="2.6"
+                                                  StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                    </Canvas>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Orientation="Horizontal">
+                                <Border Style="{StaticResource StepCircle}" Width="20" Height="20" CornerRadius="10" Margin="0,0,7,0">
+                                    <TextBlock Text="2" FontSize="10.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <TextBlock Text="コントロールセンターを開く" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <TextBlock Style="{StaticResource Description}" FontSize="11.5" Margin="27,3,0,0"
+                                       Text="画面右上から下へスワイプ"/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border x:Name="StepCard3" Style="{StaticResource Card}" Padding="14,12" Margin="0,0,10,8">
+                        <StackPanel>
+                            <Border CornerRadius="8" Padding="6" Margin="0,0,0,10"
+                                    Background="{DynamicResource SubtleFillColorSecondaryBrush}">
+                                <Viewbox Height="86" Stretch="Uniform">
+                                    <Canvas Width="140" Height="96">
+                                        <Rectangle Canvas.Left="24" Canvas.Top="8" Width="92" Height="56"
+                                                   RadiusX="14" RadiusY="14" Fill="#2D333E"
+                                                   Stroke="#4A5466" StrokeThickness="1.2"/>
+                                        <Ellipse Canvas.Left="46" Canvas.Top="12" Width="48" Height="48"
+                                                 Stroke="#389CFF" StrokeThickness="1.5" Opacity="0.32"/>
+                                        <Ellipse Canvas.Left="54" Canvas.Top="20" Width="32" Height="32"
+                                                 Stroke="#389CFF" StrokeThickness="1.6" Opacity="0.5"/>
+                                        <Rectangle Canvas.Left="51" Canvas.Top="20" Width="26" Height="19"
+                                                   RadiusX="4" RadiusY="4"
+                                                   Fill="Transparent" Stroke="#A8B0BC" StrokeThickness="2.4" Opacity="0.62"/>
+                                        <Rectangle Canvas.Left="62" Canvas.Top="31" Width="26" Height="19"
+                                                   RadiusX="4" RadiusY="4"
+                                                   Fill="#2D333E" Stroke="#FFFFFF" StrokeThickness="2.4"/>
+                                        <Border Canvas.Left="22" Canvas.Top="70" Width="96" Height="20" CornerRadius="10"
+                                                Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                                                BorderBrush="#389CFF" BorderThickness="1.3">
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="6,0">
+                                                <Ellipse Width="5" Height="5" Fill="#389CFF" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                                <TextBlock x:Name="Step3MiniNameText" Text="iCasting" FontSize="8.5" FontWeight="SemiBold"
+                                                           TextTrimming="CharacterEllipsis" MaxWidth="74" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </Canvas>
+                                </Viewbox>
+                            </Border>
+                            <StackPanel Orientation="Horizontal">
+                                <Border Style="{StaticResource StepCircle}" Width="20" Height="20" CornerRadius="10" Margin="0,0,7,0">
+                                    <TextBlock Text="3" FontSize="10.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextOnAccentFillColorPrimaryBrush}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <TextBlock Text="画面ミラーリングを選択" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <TextBlock x:Name="Step3Detail" Style="{StaticResource Description}" FontSize="11.5" Margin="27,3,0,0"
+                                       Text="この PC の名前をタップ"/>
+                        </StackPanel>
+                    </Border>
+                </UniformGrid>
+            </StackPanel>
+
+            <!-- トラブルシューティング（開閉アニメ付き） -->
+            <Expander x:Name="TroubleshootExpander" Style="{StaticResource ModernExpander}">
+                <Expander.Header>
+                    <DockPanel>
+                        <Button x:Name="QuickRestartButton" DockPanel.Dock="Right" Padding="10,4" Margin="8,0,4,0"
+                                Click="RestartReceiver_Click" ToolTip="待ち受けを再起動（停止中なら再開）">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock x:Name="QuickRestartIcon" FontFamily="{StaticResource IconFont}" Text="&#xE72C;" FontSize="11"
+                                           VerticalAlignment="Center"/>
+                                <TextBlock x:Name="QuickRestartText" Text="待ち受けを再起動" FontSize="11.5"
+                                           Margin="6,0,0,0" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE897;" FontSize="14"
+                                       Foreground="{DynamicResource TextFillColorSecondaryBrush}"
+                                       VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <TextBlock Text="表示されない・接続できない場合" FontWeight="SemiBold" FontSize="13"/>
+                        </StackPanel>
+                    </DockPanel>
+                </Expander.Header>
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,10">
+                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE72E;" FontSize="15"
+                                   DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,2,10,0"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
+                                    Margin="8,0,0,0">
+                            <Button x:Name="TsIgnoreVpnButton" Content="通知しない" Padding="10,4" Margin="0,0,6,0"
+                                    Visibility="Collapsed" Click="IgnoreVpn_Click"/>
+                            <Button Content="VPN 設定" Padding="10,4" Click="OpenVpnSettings_Click"/>
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock Text="VPN を一時オフにする" FontWeight="SemiBold" FontSize="12.5"/>
+                            <TextBlock x:Name="TsVpnStatus" Style="{StaticResource Description}" FontSize="11.5"/>
+                        </StackPanel>
+                    </DockPanel>
+                    <DockPanel Margin="0,0,0,10">
+                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE701;" FontSize="15"
+                                   DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,2,10,0"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                        <StackPanel>
+                            <TextBlock Text="ゲスト Wi-Fi を使わない" FontWeight="SemiBold" FontSize="12.5"/>
+                            <TextBlock Text="ゲスト用 SSID では端末間通信が遮断されるため、通常の Wi-Fi に接続"
+                                       Style="{StaticResource Description}" FontSize="11.5"/>
+                        </StackPanel>
+                    </DockPanel>
+                    <DockPanel Margin="0,0,0,10">
+                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xEA18;" FontSize="15"
+                                   DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,2,10,0"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                        <Button DockPanel.Dock="Right" Content="環境チェック"
+                                Padding="10,4" Margin="8,0,0,0" VerticalAlignment="Center"
+                                Click="OpenDiagnostics_Click"/>
+                        <StackPanel>
+                            <TextBlock Text="ファイアウォールとネットワーク種別" FontWeight="SemiBold" FontSize="12.5"/>
+                            <TextBlock x:Name="TsFirewallStatus" Style="{StaticResource Description}" FontSize="11.5"/>
+                        </StackPanel>
+                    </DockPanel>
+                    <DockPanel Margin="0,0,0,10">
+                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE839;" FontSize="15"
+                                   DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,2,10,0"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                        <StackPanel>
+                            <TextBlock Text="ルーターの端末間通信制限を確認" FontWeight="SemiBold" FontSize="12.5"/>
+                            <TextBlock Text="プライバシーセパレーター / AP 分離が有効だと PC を検出不可"
+                                       Style="{StaticResource Description}" FontSize="11.5"/>
+                        </StackPanel>
+                    </DockPanel>
+                    <DockPanel Margin="0,0,0,10">
+                        <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE8D7;" FontSize="15"
+                                   DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,2,10,0"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                        <Button x:Name="TsEnablePinButton" DockPanel.Dock="Right" Content="常に PIN オン"
+                                Padding="10,4" Margin="8,0,0,0" VerticalAlignment="Center"
+                                Click="EnablePin_Click"/>
+                        <StackPanel>
+                            <TextBlock Text="端末側で PIN を求められる場合" FontWeight="SemiBold" FontSize="12.5"/>
+                            <TextBlock x:Name="TsPinStatus" Style="{StaticResource Description}" FontSize="11.5"/>
+                        </StackPanel>
+                    </DockPanel>
+                    <Border Height="1" Margin="0,2,0,10" Background="{DynamicResource DividerStrokeColorDefaultBrush}"/>
+                    <WrapPanel HorizontalAlignment="Right">
+                        <Button Padding="12,5" Margin="0,0,8,0" Click="RestartReceiver_Click">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE72C;" FontSize="12" VerticalAlignment="Center"/>
+                                <TextBlock Text="待ち受けを再起動" FontSize="12" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="RestartBonjourButton" Padding="12,5" Click="RestartBonjour_Click"
+                                ToolTip="管理者権限の確認ダイアログが表示されます">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xEA18;" FontSize="12" VerticalAlignment="Center"/>
+                                <TextBlock Text="Bonjour サービスを再起動" FontSize="12" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                    </WrapPanel>
+                </StackPanel>
+            </Expander>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>
