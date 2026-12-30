@@ -1,236 +1,253 @@
-# AirPlayServer for Windows
+# iCasting
 
-AirPlayServer receives AirPlay video, audio, and screen mirroring on Windows.
+Windows 向けの非公式 AirPlay 受信アプリです。iPhone / iPad / Mac から画面ミラーリング、動画、音声を受信できます。
 
-This project is an updated fork of [fingergit/airplay2-win](https://github.com/fingergit/airplay2-win).
+本プロジェクトは [xenos1337/AirPlayServer](https://github.com/xenos1337/AirPlayServer)（およびそのベースとなった [fingergit/airplay2-win](https://github.com/fingergit/airplay2-win)）をもとに、UI 刷新や機能追加・日本語対応を行ったフォークです。
 
-## Main Screen
+## メイン画面
+
 <div align="center">
-    <img width="760" src="docs/images/home.png" alt="Home screen waiting for a device" />
+    <img width="760" src="docs/images/home.png" alt="待機中のホーム画面" />
 </div>
 
-## Settings
+## 設定画面
+
 <div align="center">
-    <img width="420" src="docs/images/settings.png" alt="Settings window" />
+    <img width="420" src="docs/images/settings.png" alt="設定画面" />
 </div>
 
-## Install
+## インストール
 
-1. Install [Bonjour for Windows](https://support.apple.com/kb/DL999) if it is not already installed. iTunes also includes Bonjour.
-2. From the [latest release](https://github.com/xenos1337/AirPlayServer/releases/latest), download one of:
-   - `AirPlayServer-Setup-x64.exe`: the installer. It also installs the .NET 10 Desktop Runtime if needed and allows the app through Windows Firewall.
-   - `AirPlayServer-Portable-x64.zip`: extract it anywhere and run `AirPlayServer.exe`. Needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) (x64).
+[最新リリース（v0.1.0）](https://github.com/xiaomi-ops710/iCasting/releases/latest)から、次のいずれかをダウンロードしてください。
 
-The app warns you at startup if Bonjour is missing. If its service is not running, the app offers to start it; Windows asks for administrator permission. If the receiver becomes unavailable later, the home screen shows a `Restart Bonjour service` button.
+- `iCasting-Setup-x64.exe`：インストーラー版（インストール時に Windows ファイアウォール許可も構成します）
+- `iCasting-Portable-x64.zip`：ポータブル版（任意のフォルダに展開して `iCasting.exe` を実行）
 
-Only one AirPlayServer runs at a time. Starting it again brings the running window to the front.
+各配布物には整合性確認用の `.sha256` チェックサムファイルも用意されています。
 
-### Updates
+### Apple Bonjour の導入
 
-Release builds check GitHub daily. The update window shows the release notes. **Update now** downloads the installer or portable ZIP for this copy, verifies its SHA-256 checksum and restarts the receiver when the session and any PIN prompt have ended. **Later** waits until the next check. **Skip this version** also skips background installation of that release.
+iPhone / iPad / Mac からこの PC を自動で見つけてもらうため、**Apple Bonjour for Windows** が必要です（デスクトップ版 iTunes などに含まれている場合は別途導入不要です）。
 
-Open **Settings → Updates** to see your version and the last check. **Check for updates** offers even a skipped release. Turn off **Allow update checks** to disable all checks and background updates.
+- 未導入の場合、初回セットアップ画面（環境チェック）に **「Bonjour をダウンロードしてインストール」** ボタンが表示されます。ボタンを押すと Apple 公式サーバーから直接ダウンロードし、Authenticode デジタル署名（`Apple Inc.`）を検証したうえで公式インストーラーを通常表示で起動します（UAC 確認が表示されます）。
+- すでに Bonjour サービスが稼働中の PC では、古い版で上書きされないようダウンロードボタンは表示されません。
+- 自動ダウンロードが失敗した場合や手動で導入したい場合は、[Apple 公式ダウンロードページ](https://support.apple.com/kb/DL999)から入手してください。
+  - ※ 公式ページの対応 OS 表記は古いままですが、通常は Windows 10 / 11 でも動作します。
+  - ※ Bonjour Print Services インストーラーのため、プリンタ設定用ウィザードも一緒にインストールされます。
+- アプリ本体への Bonjour の同梱・再配布は行っていません。
 
-**Update automatically in the background when idle** is off by default. It waits for three minutes of receiver inactivity and checks again before installing, so a reconnect delays the update. The receiver returns to its previous window or tray state and shows the new version when you open it.
+iCasting は多重起動しない仕組みになっており、すでに起動中に再度実行すると既存のウィンドウが前面に表示されます。
 
-Portable copies need a writable folder. If Windows needs administrator approval for an installed copy, the app asks you to update. If an update fails, the app offers a retry and waits for your approval for that release. Newer releases remain eligible for automatic updates.
+### 動作環境
 
-### Requirements
+- **OS**：Windows 10 以降（64bit / `x64`）
+  - ※ `Segoe Fluent Icons` がない Windows 10 環境でも、`Segoe MDL2 Assets` フォールバックに対応しています。
+- **別途必要なもの**：Apple Bonjour for Windows（mDNS による機器検出用）
+- **同梱済み（別途インストール不要）**：.NET 10 Desktop Runtime（Self-contained ビルド）、Visual C++ 再頒布可能パッケージ、SDL2、FFmpeg、libplist
+- **ネットワーク**：送信端末と同じ LAN / Wi-Fi（ゲスト Wi-Fi・AP 分離・一部 VPN 環境では検出できない場合があります）
 
-- Windows 10 or later, x64
-- [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) (x64)
-- Apple Bonjour for Windows, used for device discovery over mDNS
+## 初回セットアップ
 
-## Features
+初回起動時は、4 ステップのウィザード形式で初期設定を行えます。
 
-- Screen mirroring and audio from iOS and macOS
-- Experimental, off by default: videos that apps stream by URL (HTTP and HLS) play on the PC on their own
-- Audio-only AirPlay, such as music sent from Spotify or Apple Music, including Apple Lossless (ALAC) streams. The home screen shows the track, artist and cover art, with play/pause, previous/next and device volume buttons that control the sender
-- 30 and 60 FPS quality presets
-- GPU texture upload and YUV to RGB conversion
-- Frame pacing for smoother playback
-- Live window resizing
-- Receiver resolution matched to a monitor or set manually
-- Automatic Bonjour service advertisement
+1. **ようこそ**：iCasting の概要案内
+2. **環境チェック**：Bonjour（導入補助付き）、ネットワーク種別、Windows ファイアウォール（`iCasting.exe` のワンクリック許可）、VPN の確認
+3. **かんたん初期設定**：受信機名（漢字・制御文字不可）、外観テーマ（システム / ダーク / ライト）、オンデマンド PIN / 常時 PIN、サインイン時自動起動・トレイ格納、GitHub 更新確認の有効 / 無効
+4. **準備完了**：接続中の Wi-Fi / 有線 LAN 表示と iOS デバイスからの接続手順ガイド
 
-## Use AirPlayServer
+初回セットアップは、設定画面の **「初回セットアップをもう一度開く」** ボタン、または起動引数 `iCasting.exe --setup` からいつでも開き直せます。なお、`--tray` を付けて起動した場合はセットアップ画面を割り込ませず、通知領域（トレイ）で待機します。
 
-1. Start AirPlayServer.
-2. Open Control Center on an iPhone or iPad, or open the AirPlay menu on a Mac.
-3. Select the Windows PC from the list.
-4. Start mirroring or playback.
+## アップデート
 
-### Receiver resolution
+GitHub Releases（`xiaomi-ops710/iCasting`）で新しいバージョンが公開されているかを確認できます。新しいリリースが見つかると、通知とリリースノートを表示し、ブラウザで Releases ページを開けます。
 
-Open `Settings` and use `AirPlay resolution` to control the display size advertised to macOS. `Match monitor` is the default: while the receiver is idle, move its window to the Windows monitor you want to match. The advertised size follows that monitor's current mode.
+- 自動確認のオン / オフや手動での **「更新を確認」** は設定画面から操作できます。
+- リリース未作成・オフライン・レート制限・通信エラーなどの場合、自動確認ではエラーダイアログを出さず静かにスキップします（手動確認時のみメッセージを表示します）。
 
-Select `Custom` to enter an exact width and height, such as `1920 x 1080` or `2560 x 1440`. Resolution changes are applied when the receiver is idle. Stop and reconnect Screen Mirroring on the Mac to negotiate the new size; an active stream is never interrupted.
+## 主な機能
 
-### Debug logging
+- iOS / iPadOS / macOS からの画面ミラーリングと音声受信
+- 実験的機能（初期設定オフ）：アプリから URL 指定（HTTP / HLS）で送られた動画の直接再生
+- 音声のみの AirPlay（Spotify・Apple Music など、ALAC 対応）：ホーム画面で曲名・アーティスト・カバーアートを表示し、再生 / 一時停止・前後の曲・送信側音量を操作可能
+- 30 / 60 FPS 画質プリセット
+- GPU テクスチャアップロード、YUV→RGB 色変換、フレームペーシングによる滑らかな再生
+- 映像の一時停止、90° 回転、左右反転、色調調整
+- ライブウィンドウリサイズと解像度設定（モニター一致 / カスタム）
+- 接続端末履歴、ライブ統計、マスク対応の診断レポート出力
+- 自由カスタマイズ可能なキーボードショートカット（13 アクション対応・重複確認あり）
+- Bonjour サービスの自動広告とワンクリックのファイアウォール許可
 
-To collect diagnostics for playback or audio-output switching issues, start the
-server with `AirPlayServer.exe --debug`. A new timestamped log is written for
-each run under `%LOCALAPPDATA%\AirPlayServer\logs` (or the system temporary
-directory if `LOCALAPPDATA` is unavailable). The log includes startup and
-shutdown, connection/device identifiers, AirPlay protocol messages, playback
-and volume callbacks, thread IDs, and unhandled exception details. Each session
-also writes a per-frame timing CSV (`*-perf.csv`) next to the log. Debug mode
-is opt-in and does not create log files during normal launches. Press `F1`
-while connected for live diagnostics without logging.
+## 使い方
 
-### Settings and firewall
+1. `iCasting.exe` を起動します。
+2. iPhone / iPad のコントロールセンター（または Mac の AirPlay メニュー）を開きます。
+3. 一覧からこの Windows PC の受信機名を選択します。
+4. 画面ミラーリングまたは再生を開始します。
 
-Settings are stored in `%APPDATA%\AirPlayServer\airplay_settings.ini`. A
-settings file next to `AirPlayServer.exe` from an earlier version is copied
-there on first start.
+### 受信解像度の設定
 
-If Windows Firewall blocks the receiver, the home screen says so and offers to
-allow it on private networks (administrator permission required). On a network
-set to Public it links to the network settings instead.
+設定画面の解像度設定で、macOS などに通知するディスプレイサイズを変更できます。
 
-### Optional AirPlay PIN
+- **モニターに合わせる（既定）**：待機中にウィンドウを配置しているモニターの現在解像度を使います。
+- **カスタム**：`1920 x 1080` や `2560 x 1440` など任意の解像度を指定できます。変更は待機中に反映され、接続中のストリームを中断することはありません。反映するには Mac 側で画面ミラーリングを一度切断して再接続してください。
 
-Enable `Require PIN` in `Settings` to approve new connections with a temporary four-digit code. The PIN exists only in memory for the current server session and is never written to disk.
+### 設定ファイル・ショートカット・デバッグログ
 
-`Hide PIN from screen capture` protects the code from supported Windows recording APIs. After you accept a connection, AirPlayServer excludes the PIN window from capture and waits one second before displaying the PIN. If Windows cannot enable capture exclusion, the app does not display the PIN.
+- **設定データ**：`%APPDATA%\iCasting` に保存されます（ショートカット設定は `%APPDATA%\iCasting\shortcuts.json`）。
+- **ファイアウォール**：ブロックされている場合はホーム画面や環境チェックから許可できます（管理者権限が必要）。パブリックネットワークで受信許可済みの場合は情報案内を表示します。
+- **デバッグログ**：再生や音声切り替えの調査が必要なときは `iCasting.exe --debug` で起動するとログを収集できます（通常起動ではログファイルを作成しません）。環境診断やマスク済みの診断レポート出力は、アプリ内の「診断」ページから利用できます。
 
-### Controls
+### AirPlay PIN（任意）
 
-| Key | Action |
-|-----|--------|
-| `H` | Toggle session controls |
-| `Ctrl+Shift+H` | Toggle capture privacy |
-| `P` | Toggle picture-in-picture mode |
-| `F` or double-click | Toggle fullscreen |
-| `F1` | Toggle diagnostics while connected |
-| `R` | Rotate video 90 degrees clockwise |
-| Mouse wheel | Zoom from fit to 5x |
-| Left-drag while zoomed | Pan the video |
-| Mouse movement | Show the cursor; it hides after five seconds |
+設定画面や初回セットアップから、接続時に一時的な 4 桁の PIN を要求できます（オンデマンド PIN / 常時 PIN に対応）。PIN はメモリ上のみに保持され、ディスクには書き込まれません。
 
-While a device is connected, the session controls are shown in a panel beside the video. Hide it with the arrow button at its top or `H`; the arrow on the right edge brings it back. Closing the window during a session ends the session and returns to the home screen. They include `Hide from captures`, which keeps the receiver visible on the local monitor, excludes its window from supported Windows capture APIs, and sends a black frame to the clean feed. Turn the switch off or press `Ctrl+Shift+H` to end it.
+**画面キャプチャから PIN を隠す** 機能を有効にすると、対応する Windows 録画 API から PIN ウィンドウが除外されます。除外を有効化できない環境では安全のため PIN を表示しません。
 
-Select `Picture in picture` or press `P` to open a small, borderless window that stays above other apps. PiP keeps the current device's aspect ratio when resized. Drag the strip along the top to move it, and use its close button or press `P` again to restore the previous window size, position, and maximized state. PiP also closes when the device disconnects.
+### 操作方法・ショートカット
 
-### Screen Cast and the OBS clean feed
+ミラーリング中は映像の横にセッション操作パネルが表示され、一時停止・90° 回転・左右反転・リセット・映像比率に合わせる・PiP・フルスクリーン・最前面固定・画面録画から隠す・スクリーンショット・切断などの操作が行えます。
 
-Enable `Screen Cast mode` from the session controls to create a separate video-only window named `AirPlay Receiver - Clean Feed`. The normal receiver window remains available on the local display.
+主な既定操作（割り当てはアプリ内の **「ショートカット」** ページで確認・自由変更できます）：
 
-To use it in OBS:
+| キー / 操作 | 動作 |
+|-------------|------|
+| `H` | セッション操作パネルの表示切り替え |
+| `Ctrl+Shift+H` | キャプチャからの非表示切り替え |
+| `P` | ピクチャー・イン・ピクチャー（PiP）切り替え |
+| `F` またはダブルクリック | フルスクリーン切り替え |
+| `F1` | 接続中のライブ診断表示切り替え |
+| `R` | 映像を時計回りに 90° 回転 |
+| マウスホイール | ズーム（フィット〜5 倍） |
+| ズーム中の左ドラッグ | 映像のパン（移動） |
+| マウス移動 | カーソル表示（5 秒後に自動非表示） |
 
-1. Add a Window Capture source and choose the Windows 10/11 capture method.
-2. Select `AirPlay Receiver - Clean Feed`.
-3. Turn off `Capture Cursor` in OBS.
+**PiP（ピクチャー・イン・ピクチャー）** は他アプリの最前面に表示される枠なしウィンドウで、端末のアスペクト比を維持したままリサイズできます。上部をドラッグして移動でき、閉じるボタンまたは `P` キーで元のウィンドウ状態に戻ります。
 
-In Discord, open `Share Your Screen`, choose `Applications`, and select `AirPlay Receiver - Clean Feed`. The window exists only while a device is connected and AirPlayServer is rendering video.
+### クリーンフィード（OBS / Discord 向け）
 
-The clean feed follows rotation, zoom, pan, and receiver window resizing. `Crop clean feed to video` removes letterboxing and pillarboxing. AirPlayServer hides the clean feed between sessions and restores it after a device reconnects.
+セッション操作パネルでクリーンフィード（スクリーンキャスト）モードを有効にすると、映像専用の別ウィンドウが作成されます。
 
-`Hide interface from captures` excludes the local receiver from supported Display Capture paths on Windows 10 version 2004 and later. It is meant to keep controls out of a presentation. It is not DRM. Use Window Capture in OBS for the clean feed.
+- **OBS**：ソースに「ウィンドウキャプチャ」を追加し、キャプチャ方法を Windows 10/11 にしてクリーンフィード用ウィンドウを選択（カーソルキャプチャはオフ推奨）。
+- **Discord**：画面共有 → アプリケーションからクリーンフィード用ウィンドウを選択。
 
-`Output volume` is the receiver's own volume on top of the sender's. Each new connection starts it at 30% or lower so a sender at full volume does not start loud; turn it up from the session controls.
+回転・ズーム・パン・リサイズに追従し、黒帯をトリミングするオプションや、対応するキャプチャ API から操作パネル付きウィンドウを除外するプライバシー機能も備えています（DRM ではありません）。
 
-### Quality presets
+**出力音量** は送信端末側とは独立した受信機側の音量です。接続開始時は突然の大音量を防ぐため 30% 以下から始まります。
 
-You can change the preset from the session controls while video is playing.
+### 画質プリセット
 
-| Preset | FPS | Scaling | Intended use |
-|--------|-----|---------|--------------|
-| Best | 30 | Best available | Sharpest image |
-| Balanced | 60 | Best available | Default setting |
-| Low latency | 60 | Linear | Fastest response |
+再生中にセッション操作パネルから切り替えできます。
 
-## Video streaming (experimental)
+| プリセット | FPS | スケーリング | 用途 |
+|------------|-----|--------------|------|
+| 最高画質（Best） | 30 | 利用可能な最高品質 | くっきりした画質重視 |
+| バランス（Balanced） | 60 | 利用可能な最高品質 | 既定設定 |
+| 低遅延（Low latency） | 60 | Linear | 応答速度重視 |
 
-Turn on `Video streaming` in `Settings` to let apps send a video to the PC the way they do to an Apple TV: tap the AirPlay button in the app's player and choose the receiver. The PC then loads and plays the video itself. The setting is off by default and applies once nothing is connected or playing.
+## 動画ストリーミング（実験的）
 
-- Works with apps and websites that hand over a normal web address (HTTP or HLS). YouTube and protected video such as Netflix do not work.
-- Not available while `Require PIN` is on.
-- While mirroring, an app may stream its video instead of showing it in the mirrored screen. Turn the setting off if you do not want that.
+設定画面で有効にすると、アプリ内の AirPlay ボタンから動画 URL（HTTP / HLS）を受け取って PC 側で直接再生できます（既定はオフ、待機中に反映）。
 
-## Troubleshooting
+- YouTube や Netflix など保護された動画は動作しません。
+- PIN 要求がオンのときは利用できません。
+- ミラーリング中にアプリがミラー画面ではなく動画 URL を直接送る場合があるため、望まない場合はオフにしてください。
 
-### The device does not appear
+## トラブルシューティング
 
-- Check that Bonjour is installed and that `Bonjour Service` is running in `services.msc`.
-- Put both devices on the same Wi-Fi network and subnet.
-- Allow AirPlayServer through Windows Firewall on private networks.
+### 端末の一覧に PC が表示されない
 
-### The device connects but video or audio does not play
+- Apple Bonjour が導入され、`services.msc` で `Bonjour Service` が実行中か確認してください。
+- 両方の端末が同じ Wi-Fi ネットワーク・サブネットにあるか確認してください（ゲスト Wi-Fi や AP 分離はオフ）。
+- Windows ファイアウォールで `iCasting.exe` が許可されているか確認してください。
+- アプリ内の「環境チェック / 診断」ページもあわせて確認してください。
 
-- If only audio plays, the PC was chosen as an audio output. To see the screen, open Control Center, tap `Screen Mirroring` and choose the receiver there.
-- If Windows is running in a virtual machine, use bridged networking instead of NAT.
-- Disconnect any VPN or proxy that may be intercepting the local connection.
+### 接続はできるが映像や音声が出ない
 
-## Headless adapter
+- 音声だけ出る場合はオーディオ出力先として選ばれているため、コントロールセンターの **画面ミラーリング** から選択し直してください。
+- 仮想マシン上の Windows では、NAT ではなくブリッジ接続を使用してください。
+- ローカル通信を遮断する VPN やプロキシを一時的に切断してください。
 
-The `MirrorSimAdapter` sidecar exposes protocol `0.8.0`, including bounded H.264 access-unit and interleaved signed 16-bit PCM audio events, sender-volume changes, receiver-reported source/video geometry, and explicit mirror sender pause/resume events over JSONL. The source-screen shape provides orientation without mistaking a separate landscape media surface for a rotated phone. Video and audio serialization run on bounded worker queues so a busy desktop client cannot block the AirPlay network callback; overloaded video output drops forward to the next decoder keyframe instead of building an unbounded backlog, and repeated codec-only packets are deduplicated.
+## ヘッドレスアダプター（MirrorSimAdapter）
 
-When a host sets `MIRRORSIM_EXTERNAL_DNSSD=1`, the headless adapter skips its Bonjour client registration and lets the host advertise `_airplay._tcp` and `_raop._tcp` itself. `MIRRORSIM_HARDWARE_ADDRESS` accepts the shared 12-digit hexadecimal discovery identity, keeping AirPlay identity stable between the native protocol server and the external advertiser.
+`MirrorSimAdapter` サイドカーはプロトコル `0.8.0` を公開し、H.264 アクセスユニット・16bit PCM 音声イベント、送信側音量変化、ソース / 映像のジオメトリ情報、ミラー一時停止 / 再開イベントを JSONL 経由でやり取りします。
 
-The headless adapter advertises mirroring and audio capabilities only. Media apps therefore remain inside the mirrored screen instead of handing standalone playback to the receiver's intentionally unsupported URL/HLS path.
+- `MIRRORSIM_EXTERNAL_DNSSD=1` を指定すると Bonjour クライアント登録をスキップし、ホスト側で `_airplay._tcp` / `_raop._tcp` を広告できます。
+- `MIRRORSIM_HARDWARE_ADDRESS` で共有の 12 桁 16 進 ID を指定できます。
+- ミラーリングおよび音声機能のみを広告し、URL / HLS 直接再生パスへ切り替わらない構成です。
 
-Mirror timing requests use a 300 ms response window and a three-second cadence. Timing failures and AirPlay control lifecycle transitions are summarized on stderr for MirrorSim diagnostics without flooding the sender or the support log.
+## ソースからのビルド
 
-## Build from source
+- **ネイティブプロジェクト**：Visual Studio（Windows 10 SDK）
+  - Visual Studio 2026（`v145` ツールセット）をターゲットにしています。
+  - Visual Studio 2022 の場合は開発者コマンドプロンプトから次を実行できます：
+    `msbuild AirPlay.sln /restore /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /m`
+- **UI アプリ（WPF）**：`.NET 10 SDK`
 
-The native projects target Visual Studio 2026 with the v145 toolset and a Windows 10 SDK.
-The user interface is a WPF app and needs the .NET 10 SDK.
-With Visual Studio 2022, build from a Developer Command Prompt using
-`msbuild AirPlay.sln /restore /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /m`.
-
-1. Clone the repository
+1. リポジトリをクローン
    ```bash
-   git clone https://github.com/xenos1337/AirPlayServer.git
+   git clone [https://github.com/xiaomi-ops710/iCasting.git](https://github.com/xiaomi-ops710/iCasting.git)
    ```
+2. `AirPlay.sln` を Visual Studio で開きます。
+3. ソリューションエクスプローラーで `AirPlayServer` を右クリックし、スタートアッププロジェクトに設定します。
+4. `Ctrl+B` でビルド、`F5` で実行します。
 
-2. Open `AirPlay.sln` in Visual Studio.
-3. In Solution Explorer, right-click `AirPlayServer` and select `Set as Startup Project`.
-4. Build with `Ctrl+B` or run with `F5`.
+テストと配布パッケージ生成：
 
-The Debug executable is written to `x64\Debug\AirPlayServer.exe`.
+- ネイティブスモークテスト：`x64\Release\AirPlayLibSmokeTests.exe`
+- 更新確認・Bonjour 署名判定等のユニットテスト：`dotnet run --project tests/UpdateTests/UpdateTests.csproj -c Release -- x64/Release`
+- ポータブル配布 ZIP 生成：`scripts/Publish-Release.ps1`（インストーラー生成には Inno Setup が必要）
 
-Local builds use version `0.0.0` and skip update checks. After building Release for x64, run `dotnet run --project tests/UpdateTests/UpdateTests.csproj -c Release -- x64/Release` to test the updater against disposable copies without installing anything.
-
-## Project layout
+## プロジェクト構成
 
 ```text
-AirPlayServer/
-|-- AirPlayServer/           # WPF app (.NET 10): windows, settings, tray
-|   |-- MainWindow.xaml      # Home screen, video host, and session controls
-|   |-- SettingsWindow.xaml  # Receiver, updates and security settings
-|   |-- UpdateInstaller.cs   # Verified installer and portable update handoff
-|   `-- Native.cs            # Interop with AirPlayCore.dll
-|-- AirPlayCore/             # Native DLL: receiver, SDL2 video, and audio
-|   |-- AirPlayCore.h        # C API used by the WPF app
-|   |-- CSDLPlayer.cpp       # Video and audio playback on a render thread
-|   |-- CAirServer.cpp       # AirPlay server wrapper
-|   `-- CAirServerCallback.cpp
-|-- AirPlayServerLib/        # AirPlay 2 protocol library
-|   `-- lib/                 # RAOP, pairing, crypto, and codecs
-|-- airplay2dll/             # DLL wrapper and FFmpeg H.264 decoder
-|-- MirrorSimAdapter/        # Headless JSONL adapter
-|-- tests/                   # Codec, protocol and update smoke tests
-|-- dnssd/                   # Bonjour discovery DLL
-|-- external/                # SDL2, FFmpeg, and other dependencies
+iCasting/
+|-- AirPlayServer/             # WPF アプリ (.NET 10): UI、設定、初回セットアップ、トレイ
+|   |-- MainWindow.xaml        # メインウィンドウ・映像ホスト・セッション操作パネル
+|   |-- SetupWindow.xaml       # 4 ステップ初回セットアップウィザード
+|   |-- PinWindow.xaml         # PIN 確認ダイアログ
+|   |-- UpdateWindow.xaml      # 更新通知・リリースノート表示ウィンドウ
+|   |-- ConfirmDisconnectWindow.xaml
+|   |-- Pages/                 # Home / Diagnostics / History / Settings / Shortcuts / Stats
+|   |-- Theme/                 # ModernStyles.xaml（Fluent / ダーク・ライト対応）
+|   |-- Assets/                # iCasting.png（アプリアイコン画像）
+|   |-- iCasting.ico           # 複数サイズ入り ICO
+|   |-- AppBranding.cs         # バージョン・リポジトリ・Bonjour URL 等
+|   |-- BonjourInstaller.cs    # Bonjour 公式 DL・Authenticode 署名検証補助
+|   |-- ShortcutManager.cs     # 13 アクションのショートカット一元管理
+|   |-- DeviceHistoryStore.cs  # 接続履歴管理
+|   |-- DiagnosticReportExporter.cs / DiagnosticTextMasker.cs
+|   |-- EnvironmentDiagnostics.cs / NetworkDetector.cs
+|   |-- ToggleSwitchBehavior.cs / UiAnimations.cs
+|   `-- Native.cs              # AirPlayCore.dll との連携
+|-- AirPlayCore/               # ネイティブ DLL: 受信処理、SDL2 映像・音声、YuvConvert.h
+|-- AirPlayServerLib/          # AirPlay 2 プロトコルライブラリ（RAOP / ペアリング / 暗号化）
+|-- airplay2dll/               # DLL ラッパー・FFmpeg H.264 デコーダー
+|-- MirrorSimAdapter/          # ヘッドレス JSONL アダプター
+|-- installer/                 # iCasting.iss（Inno Setup スクリプト）
+|-- scripts/                   # Publish-Release.ps1（配布パッケージ生成）
+|-- tests/                     # AirPlayLibSmokeTests / UpdateTests
+|-- dnssd/                     # Bonjour 検出 DLL
+|-- external/                  # SDL2・FFmpeg 等の外部依存
 `-- AirPlay.sln
 ```
 
-## Contributing
+## コントリビューション
 
-Bug reports, feature requests, and pull requests are welcome. Follow the existing C++ and Windows API style, test on Windows 10 or 11, and update the documentation when behavior changes.
+バグ報告、機能リクエスト、プルリクエストを歓迎します。既存の C++ / C# / Windows API のスタイルに合わせ、Windows 10 または 11 で動作確認のうえ、仕様変更時はドキュメントも更新してください。
 
-## License
+## ライセンス
 
-Repository-authored code is provided under the MIT license. The receiver also
-uses OSI-approved third-party components, including dynamically linked FFmpeg
-under LGPL-2.1-or-later, libplist under LGPL-2.1-or-later, and PlayFair
-interoperability code under GPL-3.0. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
-for component scope, exact FFmpeg build provenance, source availability, and
-license locations.
+リポジトリ独自に作成されたコードは MIT ライセンスのもとで提供されています（[LICENSE](LICENSE)）。また、本アプリには以下のオープンソースサードパーティコンポーネントが含まれています。
 
-## Credits
+- FFmpeg（動的リンク、LGPL-2.1-or-later）
+- libplist（LGPL-2.1-or-later）
+- PlayFair 互換コード（GPL-3.0）
+- SDL2 ほか
 
-Thanks to [fingergit](https://github.com/fingergit/airplay2-win) and the AirPlay reverse engineering community.
+各コンポーネントの範囲、ビルド元情報、ソース入手先、ライセンス全文の配置先は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) および `licenses/` を確認してください。
 
-This is an unofficial implementation. Apple, AirPlay, and related trademarks belong to Apple Inc.
+## クレジット
+
+[xenos1337/AirPlayServer](https://github.com/xenos1337/AirPlayServer)、[fingergit/airplay2-win](https://github.com/fingergit/airplay2-win)、および AirPlay リバースエンジニアリングコミュニティに感謝します。
+
+本アプリは非公式の実装です。Apple、AirPlay および関連する商標は Apple Inc. に帰属します。
